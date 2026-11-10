@@ -142,6 +142,8 @@ try {
     'verify-share-capture.mjs',
     'verify-conversation-capture-modes.mjs',
     'verify-network-capture.mjs',
+    'verify-network-hook.mjs',
+    'verify-gemini-hook.mjs',
     'verify-network-evidence.mjs',
     'verify-gemini-capture.mjs',
     'verify-gemini-network.mjs',

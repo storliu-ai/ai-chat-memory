@@ -41,12 +41,13 @@ if (manifest.manifest_version !== 3 || manifest.minimum_chrome_version !== '118'
 }
 
 const permissions = manifest.permissions ?? []
-if (permissions.length !== 1 || permissions[0] !== 'debugger') {
+if (permissions.length !== 2 || !['debugger', 'scripting'].every(permission => permissions.includes(permission))) {
   throw new Error(`Unexpected extension permissions: ${permissions.join(', ')}`)
 }
 const expectedHostPermissions = [
+  'https://chatgpt.com/*',
   'https://share.gemini.google/*',
-  'https://gemini.google.com/share/*',
+  'https://gemini.google.com/*',
   'https://lh3.googleusercontent.com/*',
   'https://lh3.google.com/*',
   'https://*.oaiusercontent.com/*',
@@ -59,7 +60,7 @@ if (
     manifest.host_permissions.includes(permission),
   )
 ) {
-  throw new Error('Only the approved image and explicit public-share hosts may be requested')
+  throw new Error('Only explicit ChatGPT injection, approved images and public-share hosts may be requested')
 }
 if (manifest.action?.default_popup !== undefined) {
   throw new Error('Toolbar Action must open the independent Manager tab')
@@ -102,11 +103,13 @@ const attachmentCaptureFile = join(root, 'src/content/attachment-capture.ts')
 const remoteImageReaderFile = join(root, 'src/background/remote-image-reader.ts')
 const runtimeReadinessFile = join(root, 'src/background/runtime-readiness.ts')
 const geminiShareResolverFile = join(root, 'src/adapters/gemini/capture-urls.ts')
+const hookFile = join(root, 'src/adapters/chatgpt/network-hook.ts')
+const geminiHookFile = join(root, 'src/adapters/gemini/network-hook.ts')
 const source = sourceFiles
   .filter((file) =>
     file !== attachmentCaptureFile &&
     file !== remoteImageReaderFile &&
-    file !== runtimeReadinessFile && file !== geminiShareResolverFile,
+    file !== runtimeReadinessFile && file !== geminiShareResolverFile && file !== hookFile && file !== geminiHookFile,
   )
   .map((file) => readFileSync(file, 'utf8'))
   .join('\n')
@@ -133,9 +136,19 @@ if (forbiddenMatch) {
 const resolverSource = readFileSync(geminiShareResolverFile, 'utf8')
 if ((resolverSource.match(/\bfetch\s*\(/g) ?? []).length !== 1 || !resolverSource.includes("credentials: 'omit'") || !resolverSource.includes('response.body?.cancel()') || !resolverSource.includes('getGeminiShareId(canonical)') || !resolverSource.includes('8000')) throw new Error('Public Gemini short-link expansion must remain bounded, credential-free and canonical-share-only')
 const debuggerFile = join(root, 'src/background/network-debug-session.ts')
+const hookSessionFile = join(root, 'src/background/network-hook-session.ts')
 for (const file of sourceFiles) {
   if (file !== debuggerFile && /\bchrome\.debugger\b/i.test(readFileSync(file, 'utf8'))) throw new Error('Only the bounded network debug session may access the debugger API')
+  if (file !== hookSessionFile && /\bchrome\.scripting\./i.test(readFileSync(file, 'utf8'))) throw new Error('Only the exact-document hook session may inject scripts')
 }
+const hookSource = readFileSync(hookFile, 'utf8')
+if (/\b(?:fetch\s*\(|new\s+XMLHttpRequest|WebSocket|EventSource|sendBeacon|localStorage|sessionStorage|eval\s*\()/.test(hookSource) ||
+  !hookSource.includes("location.origin !== 'https://chatgpt.com'") || !hookSource.includes('decodeURIComponent(parts[3]) === conversationId') ||
+  !hookSource.includes('scope.fetch === fetchHook') || !hookSource.includes('reader.cancel()')) throw new Error('The on-demand hook must remain bounded, target-only and reversible')
+const geminiHookSource = readFileSync(geminiHookFile, 'utf8')
+if (/\b(?:fetch\s*\(|new\s+XMLHttpRequest|WebSocket|EventSource|sendBeacon|localStorage|sessionStorage|eval\s*\()/.test(geminiHookSource) ||
+  !geminiHookSource.includes("location.origin !== 'https://gemini.google.com'") || !geminiHookSource.includes("url.searchParams.get('rpcids') === 'hNvQHb'") ||
+  !geminiHookSource.includes('location.href === href') || !geminiHookSource.includes('scope.fetch === fetchHook') || !geminiHookSource.includes('reader.cancel()')) throw new Error('Gemini Hook must remain exact-document, history-only, bounded and reversible')
 const debuggerSource = readFileSync(debuggerFile, 'utf8')
 const approvedCommands = ['Page.enable', 'Page.getFrameTree', 'Network.enable', 'Network.getResponseBody', 'Network.streamResourceContent']
 const commands = [...debuggerSource.matchAll(/this\.command\('([^']+)'/g)].map((match) => match[1])

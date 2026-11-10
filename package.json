@@ -1,7 +1,7 @@
 {
   "name": "ai-chat-memory",
   "private": true,
-  "version": "0.5.79",
+  "version": "0.5.82",
   "license": "GPL-3.0-only",
   "type": "module",
   "scripts": {
@@ -35,6 +35,8 @@
     "verify:share-capture": "node scripts/verify-share-capture.mjs",
     "verify:capture-modes": "node scripts/verify-conversation-capture-modes.mjs",
     "verify:network-capture": "node scripts/verify-network-capture.mjs",
+    "verify:network-hook": "node scripts/verify-network-hook.mjs",
+    "verify:gemini-hook": "node scripts/verify-gemini-hook.mjs",
     "verify:network-evidence": "node scripts/verify-network-evidence.mjs",
     "verify:capture-integrity": "node scripts/verify-capture-integrity.mjs",
     "verify:capture-windows": "node scripts/verify-conversation-window-merge.mjs",

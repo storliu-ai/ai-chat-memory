@@ -358,4 +358,20 @@ let domAuthorityChecks=0
 await assert.rejects(()=>service.saveConversation({...fullDom,supplementOnly:true},'manual',async()=>++domAuthorityChecks===1),/授权已撤销/)
 assert.equal(JSON.stringify(row),beforeAmbiguous,'A revoked DOM-share authority cannot write text or attachments')
 
+// The Gemini Hook persists rendered data, including an image-only user slot,
+// through the real service. It must retain local bytes and manual metadata.
+{
+const imageUser={role:'user',content:'',sourceTurnId:'synthetic-dom-image',sourceOrder:0,attachmentNames:['synthetic.png']}
+const imageAnswer={role:'assistant',content:'Synthetic image answer',sourceTurnId:'synthetic-dom-image',sourceOrder:1}
+row={...row,messages:[imageUser,imageAnswer],attachments:[{...savedAttachment,kind:'image',name:'synthetic.png',messageIndex:0,sourceTurnId:'synthetic-dom-image'}],important:true,fileAttachmentPermission:true,imageAttachmentPermission:false,contentHash:'0'.repeat(64)}
+const imageHook={...geminiPayload,messages:[imageUser,imageAnswer],captureSnapshotComplete:true}
+await service.saveConversation(imageHook,'manual',async()=>true)
+assert.equal(row.messages[0].content,'')
+assert.equal(row.messages.length,2)
+assert.equal(row.attachments[0].messageIndex,0)
+assert.equal(row.attachments[0].dataUrl,savedAttachment.dataUrl)
+assert.equal(row.important,true);assert.equal(row.fileAttachmentPermission,true);assert.equal(row.imageAttachmentPermission,false)
+assert.ok(row.messages.every(message=>!message.contentSource))
+}
+
 console.log('network evidence verification passed: cursor chains, overlaps/retries/order, branch trees/cycles, visible fragments, source times, folded inputs, attachments, save authority and lossless persistence')

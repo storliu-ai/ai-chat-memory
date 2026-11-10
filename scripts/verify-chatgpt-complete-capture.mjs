@@ -75,7 +75,7 @@ assert.match(adapterSource, /getContainer: \(\) => this\.getConversationContaine
 assert.match(adapterSource, /CHATGPT_SELECTORS\.MESSAGE_TURN\.join\(','\)/)
 const collectorSource = readSource('src/adapters/dom-scroll-collector.ts')
 assert.match(collectorSource, /COMPLETE_CAPTURE_SETTLE_MS/)
-assert.match(collectorSource, /scrollTop = top/)
+assert.match(collectorSource, /element\.scrollTo\(\{ top: position, behavior: 'instant' \}\)/)
 assert.match(collectorSource, /scrollIntoView\(/)
 assert.match(
   collectorSource,

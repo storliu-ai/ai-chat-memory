@@ -1,13 +1,14 @@
 {
   "manifest_version": 3,
   "name": "AI Chat Memory",
-  "version": "0.5.79",
+  "version": "0.5.82",
   "description": "自动保存并管理你浏览过的 ChatGPT、Gemini 和 DeepSeek 对话，所有数据仅保存在本机。",
   "minimum_chrome_version": "118",
-  "permissions": ["debugger"],
+  "permissions": ["debugger", "scripting"],
   "host_permissions": [
+    "https://chatgpt.com/*",
     "https://share.gemini.google/*",
-    "https://gemini.google.com/share/*",
+    "https://gemini.google.com/*",
     "https://lh3.googleusercontent.com/*",
     "https://lh3.google.com/*",
     "https://*.oaiusercontent.com/*",

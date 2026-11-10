@@ -703,11 +703,14 @@ function isLikelyScrollController(target: Element | Window): boolean {
 function setScrollPosition(target: Element | Window, top: number): void {
   try {
     if (target === window) {
-      target.scrollTo({ top, behavior: 'auto' })
+      target.scrollTo({ top, behavior: 'instant' })
     } else {
       const element = target as Element
-      if (isReverseScrollTarget(element)) element.scrollTop = top - Math.max(0, element.scrollHeight - element.clientHeight)
-      else element.scrollTop = top
+      const position = isReverseScrollTarget(element) ? top - Math.max(0, element.scrollHeight - element.clientHeight) : top
+      // CSS smooth scrolling can restart on every settle retry and never
+      // reach a stable edge. A capture step must finish before reading DOM.
+      if (typeof element.scrollTo === 'function') element.scrollTo({ top: position, behavior: 'instant' })
+      else element.scrollTop = position
     }
   } catch {
     // Ignore a stale host scroll root and let the next step continue.

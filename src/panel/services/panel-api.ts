@@ -38,7 +38,7 @@ export function setConversationSaveMethod(conversationId: string, method: ChatGP
   return sendRuntimeRequest({ type: RUNTIME_MESSAGE_TYPE.SET_CONVERSATION_SAVE_METHOD, conversationId, method, platform })
 }
 
-export function networkCaptureAction(conversationId: string, action: 'start' | 'status' | 'finish' | 'cancel' | 'open' | 'confirm', jobId?: string, options: Pick<NetworkCaptureRequest, 'platform' | 'mode' | 'shareUrl' | 'operation' | 'allowFiles' | 'saveImages'> = {}): Promise<NetworkCaptureResponse> {
+export function networkCaptureAction(conversationId: string, action: 'start' | 'status' | 'finish' | 'cancel' | 'open' | 'confirm', jobId?: string, options: Pick<NetworkCaptureRequest, 'platform' | 'mode' | 'shareUrl' | 'operation' | 'allowFiles' | 'saveImages' | 'transport'> = {}): Promise<NetworkCaptureResponse> {
   return sendRuntimeRequest({ type: RUNTIME_MESSAGE_TYPE.NETWORK_CAPTURE, contentScriptBuildId: EXTENSION_BUILD_ID, conversationId, action, jobId, method: 'network', ...options })
 }
 

@@ -9,6 +9,35 @@ Entries start at 0.5.68 using changes and build verification from the current ma
 session. Earlier dates and complete history have not been reconstructed. Dates identify
 local changes, not public release dates.
 
+## 0.5.82 — 2026-11-09
+
+- Gemini 本对话接口接入按需临时 Hook，默认不刷新；分享页接口和显式刷新补采保留 debugger。
+- 仅观察目标历史 RPC 的自然 POST 响应，不读取请求体或认证信息；保存前撤销监听并排空响应，取消和身份变化清理。
+- 完整页面问答、代码及起止窗口核对后保存，支持保留有同轮图片证据的空文字提问，不赋予已验证接口来源；附件按唯一问答归属和既有权限处理。
+- 纯图片问答缺少页内序号时，只在已知顺序一致、同轮图片证据成立时补齐局部顺序；完整滚动使用即时移动，避免平滑动画影响边界核对。
+- 增加 Gemini Hook、纯图片消息、缓存历史和保存协调器回归；同步站点访问范围及双语隐私说明。
+- Add on-demand Gemini current-page Hook capture without refresh; share network capture and explicit refresh retain the debugger.
+- Observe natural target-history POST responses without request bodies or authentication; restore/drain before saving and clean up on cancellation or identity changes.
+- Save independently complete rendered pairs/code with startup/final window checks, including image-only prompts, without verified-network provenance; retain conservative attachment joins and permissions.
+- Fill missing local image-pair order only with consistent exposed neighbors and same-turn image evidence; use instant capture scrolling to avoid animation-dependent boundary checks.
+- Add Gemini Hook, image-only, cached-history and save-coordinator regressions, with matching site access and bilingual privacy disclosures.
+
+## 0.5.81 — 2026-11-04
+
+- ChatGPT 本对话接口默认按需临时注入 Hook，不刷新，只观察当前对话的自然历史 GET 响应；保留手动“刷新补采”。
+- 保存前撤销监听并排空响应传输；取消、身份或分支变化、失败及后台重启清理，保留网页原响应及后装包装。
+- 正文按完整页面核对保存，不将 Hook 数据提升为已验证接口来源；保留附件授权与已有数据，披露没有新响应的结果。
+- 增加 scripting 和 ChatGPT 站点访问，同步双语隐私说明、架构和合成生命周期回归。
+- Default ChatGPT current-page network capture to temporary on-demand Hook observation of natural target-history GETs, retaining explicit refresh capture.
+- Restore wrappers and drain packets before saving; clean up on cancellation, identity/branch changes, failure and restart while preserving native responses and later wrappers.
+- Save complete rendered-page text without promoting Hook data to verified-network provenance; retain attachment gates and disclose results without fresh responses.
+- Add scripting and ChatGPT site access, bilingual privacy disclosures, architecture and synthetic lifecycle coverage.
+
+## 0.5.80 — 2026-10-29
+
+- 在代理规范中要求后续 Git 提交标题和正文使用简体中文，保留必要的提交类型前缀及技术标识。
+- Require Simplified Chinese Git commit subjects and bodies, retaining conventional prefixes and technical identifiers where needed.
+
 ## 0.5.79 — 2026-10-29
 
 - 优化中英文 README 的产品定位、功能关键词及安装导航，补充本地归档流程图。

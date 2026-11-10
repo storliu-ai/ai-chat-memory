@@ -190,7 +190,7 @@ for (const turnIndex of [0, 3, 17]) {
 }
 assert.match(adapterSource, /GEMINI_SELECTORS\.CONVERSATION_TURN/)
 assert.match(adapterSource, /turns\.flatMap\(\(turn\) =>/)
-assert.match(adapterSource, /return this\.readMessageEntriesFromRoot\(container\)/)
+assert.match(adapterSource, /return this\.fillRenderedImagePairOrders\(this\.readMessageEntriesFromRoot\(container\)\)/)
 assert.match(
   adapterSource,
   /messageEntries\.map\(\(\{ root(?:, message)? \}, messageIndex\)/,

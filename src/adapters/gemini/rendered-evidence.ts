@@ -28,7 +28,11 @@ export function readGeminiDisplayEvidence(root: Element, includeSuggestions = tr
 
 /** DOM-only text. Keep literal code outside prose whitespace normalization. */
 export function geminiDomMarkdown(root: Element, includeSuggestions = false): string {
-  const proof = readGeminiDisplayEvidence(root, includeSuggestions)
+  return geminiEvidenceMarkdown(readGeminiDisplayEvidence(root, includeSuggestions))
+}
+
+/** Render already collected DOM evidence without losing literal code. */
+export function geminiEvidenceMarkdown(proof: GeminiDisplayEvidence): string {
   const prose = proof.displayText.replace(/[ \t]+\n/g, '\n').replace(/\n[ \t]+/g, '\n').replace(/\n{3,}/g, '\n\n').trim()
   return prose.replace(/\uE000(BLOCK|INLINE)(\d+)\uE001/g, (_token, kind: string, position: string) => {
     const index = Number(position)

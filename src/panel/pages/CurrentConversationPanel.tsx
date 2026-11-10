@@ -142,6 +142,7 @@ export function CurrentConversationPanel() {
   const saveMethodRevision = useRef(0)
   const [networkStatus, setNetworkStatus] = useState<NetworkCaptureStatus | null>(null)
   const [networkControllable, setNetworkControllable] = useState(true)
+  const [refreshNetworkCapture, setRefreshNetworkCapture] = useState(false)
   const completedNetworkJob = useRef<string | null>(null)
   const [captureBlockers, setCaptureBlockers] = useState<CaptureBlocker[]>([])
   const networkActive = isNetworkCaptureActive(networkStatus)
@@ -246,6 +247,7 @@ export function CurrentConversationPanel() {
     setCaptureModeOverride(null)
     setSaveMethodOverride(null)
     setNetworkStatus(null)
+    setRefreshNetworkCapture(false)
     setCaptureBlockers([])
     setManualSaving(false)
     setManualShareSaving(false)
@@ -457,6 +459,7 @@ export function CurrentConversationPanel() {
       try {
         const response = await networkCaptureAction(context.conversationId, 'start', undefined, {
           platform: networkPlatform,
+          transport: captureMode === 'conversation' && !refreshNetworkCapture ? 'hook' : 'debugger',
           mode: captureMode, operation: 'save', allowFiles: saveFilesOnFirstCapture, saveImages: conversationSavesImages,
           ...(usesShare ? { shareUrl: shareUrl.trim() } : {}),
         })
@@ -673,11 +676,11 @@ export function CurrentConversationPanel() {
     tone={networkStatus.phase === 'failed' ? 'error' : awaitingConfirmation || networkStatus.phase === 'partial' || networkPartial ? 'warning' : networkStatus.phase === 'complete' ? 'success' : 'info'}
     title={awaitingConfirmation ? '采集异常 · 等待确认' : networkStatus.operation === 'save' ? networkStatus.phase === 'partial' ? '本次结果已处理' : networkPartial ? '正文已保存 · 部分附件未复制' : networkStatus.phase === 'complete' ? '接口采集已保存' : '接口采集' : networkStatus.phase === 'verified' ? '响应读取验证通过' : '接口连接验证 · 本次不保存'}
     message={networkStatus.message}
-    details={`${networkStatus.issue ? `${networkStatus.issue}\n` : ''}${networkStatus.message}\n已读 ${networkStatus.responseCount} 个响应、${(networkStatus.responseBytes / 1048576).toFixed(2)} MiB；最大响应 ${(networkStatus.largestResponseBytes / 1048576).toFixed(2)} MiB。${awaitingConfirmation || networkStatus.phase === 'partial' ? '异常内容不会自动保存。确认后标记待补全，保留已有正文和附件；本次不复制新附件。候选仅在本次后台会话中保留，扩展重启后需重新采集。' : networkStatus.operation === 'save' ? '正文依据后台分页链或分支树核对，附件另行确认。' : '仅验证读取能力，不代表分页完整或对话已保存。'}`} />
+    details={`${networkStatus.issue ? `${networkStatus.issue}\n` : ''}${networkStatus.message}\n已读 ${networkStatus.responseCount} 个响应、${(networkStatus.responseBytes / 1048576).toFixed(2)} MiB；最大响应 ${(networkStatus.largestResponseBytes / 1048576).toFixed(2)} MiB。${awaitingConfirmation || networkStatus.phase === 'partial' ? '异常内容不会自动保存。确认后标记待补全，保留已有正文和附件；本次不复制新附件。候选仅在本次后台会话中保留，扩展重启后需重新采集。' : networkStatus.operation === 'save' ? networkStatus.transport === 'hook' ? '正文按完整页面核对保存；新接口响应仅辅助校验，不赋予已验证接口来源。' : '正文依据后台分页链或分支树核对，附件另行确认。' : '仅验证读取能力，不代表分页完整或对话已保存。'}`} />
 
   const hasContext = context.platform !== null && context.conversationId !== null
   const captureHint = saveMethod === 'network'
-    ? usesShare ? '读取分享页接口，核对后保存到原对话。' : '页面空闲时刷新一次，随后自动滑动读取并核对。'
+    ? usesShare ? '读取分享页接口，核对后保存到原对话。' : !refreshNetworkCapture ? '不刷新；采集时临时监听新响应，按完整页面核对并保存，结束后撤销监听。' : '页面空闲时刷新一次，随后自动滑动读取并核对。'
     : usesShare ? '自动滑动分享页并补入原对话；需要时打开采集页。'
       : '自动滑动读取历史，核对后停留在对话顶部。'
   const attachmentDisabled = busy || loading || networkActive || shareActive
@@ -755,6 +758,12 @@ export function CurrentConversationPanel() {
                   <small>{method === 'dom' ? 'DOM' : '接口'}</small>
                 </button>)}
               </div>
+              {captureMode === 'conversation' && saveMethod === 'network' &&
+                <label className="controller-compact-permissions">
+                  <input type="checkbox" checked={networkActive ? networkStatus?.transport !== 'hook' : refreshNetworkCapture}
+                    disabled={loading || busy || shareActive || networkActive} onChange={(event) => setRefreshNetworkCapture(event.target.checked)} />
+                  刷新补采（本次刷新一次）
+                </label>}
               {(usesShare || shareActive) && <div className="controller-share-capture">
                 <label htmlFor="share-capture-url">整条对话的分享链接</label>
                 <input id="share-capture-url" type="url" maxLength={2048} placeholder={context.platform === 'gemini' ? 'https://share.gemini.google/…' : 'https://chatgpt.com/share/…'}

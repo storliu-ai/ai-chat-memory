@@ -25,6 +25,22 @@ capture, persistence, or cross-context messaging.
 
 ## Behavioral and privacy boundaries
 
+- An explicit ChatGPT or Gemini current-conversation Hook task may temporarily wrap page
+  fetch/XHR through `network-hook-session.ts` and its platform adapter. Inject only
+  after the user starts that exact document/conversation task; observe only its
+  natural history responses (ChatGPT GETs or Gemini history RPC POST responses,
+  without reading POST bodies). Never preload wrappers on page entry. Remove this task's
+  wrappers and drain accepted packets before saving, and clean up on cancellation,
+  branch/document changes and restart. Hook data is untrusted page input: save
+  only complete rendered DOM text, never grant CDP/network provenance or retain
+  unrendered Hook candidates. The debugger-only rule below applies to the separate
+  existing debugger transport. Gemini Hook saves additionally require dense paired
+  rendered order, startup/latest-window display and code agreement, and rendered
+  image evidence for empty questions. No page-local index is a native message ID.
+  The native-parent-chain rule below applies to verified debugger/network saves;
+  Hook saves are complete rendered-page saves only. All credential, replay and
+  raw-retention limits apply.
+
 - Read only conversation data already rendered in an open page. Passive capture
   stays on the current conversation. The explicit ChatGPT or Gemini share-capture action
   may open one extension-owned tab for the single share URL manually supplied
@@ -91,6 +107,9 @@ capture, persistence, or cross-context messaging.
   actual staged content with `git diff --cached`, including added files, filenames,
   binary attachments, the commit message and author metadata. Reviewing only the
   working tree is insufficient; automated checks do not replace manual review.
+- Write Git commit subjects and bodies in Simplified Chinese. Conventional Commit
+  prefixes/scopes (for example, `fix(chatgpt):`) and technical identifiers may retain
+  their original form; describe the changes and any validation in Chinese.
 - Never commit, push, publish or otherwise upload private user data: real captured
   conversations, account identifiers or personal email addresses, credentials,
   tokens, cookies, private share links, browser/profile data, exports, screenshots,

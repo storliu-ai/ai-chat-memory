@@ -10,8 +10,8 @@ import type { ConversationAttachment, ExtractedConversation } from '../shared/mo
 import { getChatGPTCaptureBlockers, isChatGPTBranchAction, isChatGPTConversationSubmission } from '../adapters/chatgpt/capture-page-state'
 import { EXTENSION_BUILD_ID } from '../shared/build-id'
 import {
-  isNetworkCaptureActive, NETWORK_PAGE_CONTEXT, NETWORK_PAGE_PROBE, NETWORK_PAGE_REFRESH, NETWORK_TASK_CHANGED, NETWORK_VERIFY_TASK,
-  type NetworkCaptureResponse, type NetworkPageProbe, type NetworkCaptureStatus,
+  isNetworkCaptureActive, NETWORK_PAGE_CONTEXT, NETWORK_PAGE_PROBE, NETWORK_PAGE_REFRESH, NETWORK_TASK_CHANGED, NETWORK_VERIFY_TASK, NETWORK_HOOK_BRIDGE, NETWORK_HOOK_PACKET,
+  type NetworkCaptureResponse, type NetworkPageProbe, type NetworkCaptureStatus, type NetworkHookPacket,
 } from '../shared/network-capture'
 import { sendRuntimeRequest } from '../shared/runtime-client'
 import { RUNTIME_MESSAGE_TYPE } from '../shared/runtime-messages'
@@ -40,6 +40,8 @@ export async function initializeNetworkCapturePage(): Promise<{ ownedPage: boole
   let statusText: HTMLElement | null = null
   let driving = false
   let awaitingDecision = false
+  let hookJobId: string | undefined
+  let stopHookBridge: (() => void) | undefined
   const attachmentCache = new Map<string, ConversationAttachment>()
   const delay = (ms: number): Promise<void> => new Promise((resolve) => window.setTimeout(resolve, ms))
 
@@ -54,6 +56,7 @@ export async function initializeNetworkCapturePage(): Promise<{ ownedPage: boole
     awaitingDecision = response.status?.phase === 'awaiting-confirmation'
     if (response.status && isNetworkCaptureActive(response.status)) boundJobId = response.status.id
     else if (!paused) boundJobId = undefined
+    if (!paused || awaitingDecision) { stopHookBridge?.(); stopHookBridge = undefined; hookJobId = undefined }
     observer?.setNetworkCapturePaused(paused)
     if (statusText && response.status) statusText.textContent = response.status.message
     if (response.drive && response.status?.operation === 'save' && response.status.phase !== 'awaiting-confirmation' && !driving && isNetworkCaptureActive(response.status)) void drive(response.status)
@@ -63,6 +66,7 @@ export async function initializeNetworkCapturePage(): Promise<{ ownedPage: boole
     if (driving) return
     driving = true
     const jobId = status.id
+    const hook = status.transport === 'hook'
     const revision = branchRevision
     const targetId = adapter.getConversationId()
     const request = { ...base, jobId, conversationId: status.conversationId }
@@ -111,7 +115,7 @@ export async function initializeNetworkCapturePage(): Promise<{ ownedPage: boole
       // The DOM may settle at a temporary virtual-list edge before a slower
       // history page arrives. Continue natural scrolling within this same job;
       // a DOM boundary never substitutes for the independent cursor proof.
-      for (let pass = 0; pass < 4; pass += 1) {
+      for (let pass = 0; !hook && pass < 4; pass += 1) {
         for (let round = 0; round < 20; round += 1) {
           check()
           state = await sendRuntimeRequest({ ...request, action: 'status' })
@@ -131,7 +135,18 @@ export async function initializeNetworkCapturePage(): Promise<{ ownedPage: boole
         capture = merged
       }
       check()
-      if (!state.networkComplete) throw new Error('接口历史仍有缺页或游标链未接续，未保存；请重新采集')
+      if (hook) {
+        if (!capture.captureComplete) throw new Error('页面历史边界或连续消息尚未核对完整，请重试或选择刷新补采')
+        const deadline = Date.now() + 30_000
+        do {
+          check()
+          state = await sendRuntimeRequest({ ...request, action: 'hook-seal' })
+          apply(state)
+          if (state.hookSealed) break
+          await delay(250)
+        } while (Date.now() < deadline)
+        if (!state.hookSealed) throw new Error('目标响应仍在读取，本次未保存；请重试或选择刷新补采')
+      } else if (!state.networkComplete) throw new Error('接口历史仍有缺页或游标链未接续，未保存；请重新采集')
       if (ownedPage && adapter instanceof GeminiAdapter) {
         const deadline = Date.now() + 20_000
         let stable = ''
@@ -195,7 +210,44 @@ export async function initializeNetworkCapturePage(): Promise<{ ownedPage: boole
   chrome.runtime.onMessage.addListener((message: unknown, sender, respond) => {
     if (sender.id !== chrome.runtime.id || typeof message !== 'object' || message === null) return false
     const request = message as Record<string, unknown>
-    if (request.type === NETWORK_PAGE_PROBE) {
+    if (request.type === NETWORK_HOOK_BRIDGE) {
+      if (request.documentToken !== documentToken || request.jobId !== boundJobId || typeof request.jobId !== 'string') { respond(false); return false }
+      if (request.enabled === false) {
+        if (hookJobId === request.jobId) { stopHookBridge?.(); stopHookBridge = undefined; hookJobId = undefined }
+        respond(true); return false
+      }
+      if (request.enabled !== true || adapter instanceof ChatGPTShareAdapter || adapter instanceof GeminiShareAdapter) { respond(false); return false }
+      stopHookBridge?.()
+      const jobId = request.jobId, revision = branchRevision, conversationId = adapter.getConversationId()
+      let enabled = true, buffered = 0, queue = Promise.resolve()
+      const listener = (event: MessageEvent): void => {
+        if (!enabled || event.source !== window || event.origin !== location.origin || !event.data || typeof event.data !== 'object') return
+        const packet = event.data as NetworkHookPacket & { type?: string }
+        if (packet.type !== NETWORK_HOOK_PACKET || packet.jobId !== jobId) return
+        if (boundJobId !== jobId || branchRevision !== revision || adapter.getConversationId() !== conversationId) return
+        const size = typeof packet.text === 'string' ? packet.text.length : 0
+        buffered += size
+        if (size > 32_768 || buffered > 128 * 1024 * 1024) {
+          enabled = false; window.removeEventListener('message', listener)
+          void sendRuntimeRequest({ ...base, jobId, conversationId: conversationId ?? undefined, action: 'error', error: '临时响应传输超过容量，本次未保存' }).then(apply).catch(() => undefined)
+          return
+        }
+        const data: NetworkHookPacket = { jobId, sequence: packet.sequence, kind: packet.kind, requestId: packet.requestId, url: packet.url, text: packet.text, bytes: packet.bytes }
+        queue = queue.then(async () => {
+          try {
+            if (enabled && boundJobId === jobId && branchRevision === revision && adapter.getConversationId() === conversationId) await sendRuntimeRequest({ ...base, jobId, conversationId: conversationId ?? undefined, action: 'hook-packet', hookPacket: data })
+          } finally { buffered -= size }
+        }).catch(() => {
+          if (!enabled) return
+          enabled = false; window.removeEventListener('message', listener)
+          void sendRuntimeRequest({ ...base, jobId, conversationId: conversationId ?? undefined, action: 'invalidate' }).then(apply).catch(() => undefined)
+        })
+      }
+      hookJobId = jobId
+      stopHookBridge = () => { enabled = false; window.removeEventListener('message', listener) }
+      window.addEventListener('message', listener)
+      respond(true)
+    } else if (request.type === NETWORK_PAGE_PROBE) {
       if (request.documentToken && request.documentToken !== documentToken) { respond(null); return false }
       if (typeof request.jobId === 'string') {
         boundJobId = request.jobId
@@ -258,6 +310,8 @@ export async function initializeNetworkCapturePage(): Promise<{ ownedPage: boole
   document.addEventListener('submit', branchAction, true)
   const timer = window.setInterval(() => { if (paused || boundJobId) void update() }, 5_000)
   window.addEventListener('pagehide', (event: PageTransitionEvent) => {
+    if (hookJobId) void sendRuntimeRequest({ ...base, jobId: hookJobId, conversationId: adapter.getConversationId() ?? undefined, action: 'invalidate' }).catch(() => undefined)
+    stopHookBridge?.()
     if (!event.persisted) { stopped = true; window.clearInterval(timer); document.removeEventListener('click', branchAction, true); document.removeEventListener('submit', branchAction, true) }
   })
   return { ownedPage, bindObserver: (next) => { observer = next; observer.setNetworkCapturePaused(paused) } }

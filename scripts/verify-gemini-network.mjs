@@ -150,11 +150,17 @@ await streamed({splitInvalid:true})
 await streamed({unrelated:true})
 console.log('Gemini stream verification passed: delayed buffered prefix, split UTF-8, intentional cancellation, unsupported commands and exact-frame filtering')
 
-async function coordinatorHarness(mode = 'conversation') {
+async function coordinatorHarness(mode = 'conversation', hook = false) {
   const writes = [], timers = new Map(), statuses = new Map()
-  let session, stateToken = 'source-before', account = 'google-account-0', saved = null, timerId = 0
+  let session, stateToken = 'source-before', account = 'google-account-0', saved = null, timerId = 0, hookSequence = 0, reloads = 0
   const sourceUrl = `https://gemini.google.com/app/${cid}`, sharedUrl = `https://gemini.google.com/share/${sid}`
   const capture = {platform:'gemini',conversationId:cid,url:sourceUrl,title:'Synthetic Gemini',accountIdentifier:account,accountLabel:'Synthetic account',messages:structuredClone(rendered),networkEvidence:structuredClone(proofs)}
+  if (hook) {
+    capture.captureComplete = true
+    capture.messages.forEach((message, index) => { message.sourceOrder = index })
+    capture.messages[0].content = ''
+    capture.attachmentCandidates = [{kind:'image',name:'synthetic.png',sourceUrl:null,messageIndex:0}]
+  }
   const source = () => ({...capture,accountIdentifier:account})
   const context = () => ({platform:'gemini',accountContext:'google-slot:0',contentScriptBuildId:'test',url:sourceUrl,conversationId:cid,documentToken:stateToken,branchRevision:0,blockers:[]})
   class Debug {
@@ -166,11 +172,14 @@ async function coordinatorHarness(mode = 'conversation') {
   const chrome = {runtime:{getURL:path=>'chrome-extension://test/'+path,sendMessage:async()=>{}},tabs:{query:async()=>[],create:async()=>({id:2}),remove:async()=>{},update:async(_id,options)=>{if(options.url)assert.equal(session.callbacks.navigation(options.url,false),true)},sendMessage:async(_id,request)=>{
     if(request.type==='AI_CHAT_MEMORY_NETWORK_PAGE_PROBE')return context()
     if(request.type==='AI_CHAT_MEMORY_NETWORK_PAGE_CONTEXT')return request.documentToken===stateToken?source():null
-    if(request.type==='AI_CHAT_MEMORY_NETWORK_PAGE_REFRESH') {assert.equal(session.callbacks.navigation(sourceUrl,false),true);stateToken='source-after';return {accepted:true}}
+    if(request.type==='AI_CHAT_MEMORY_NETWORK_HOOK_BRIDGE')return true
+    if(request.type==='AI_CHAT_MEMORY_NETWORK_PAGE_REFRESH') {reloads++;assert.equal(session.callbacks.navigation(sourceUrl,false),true);stateToken='source-after';return {accepted:true}}
     return undefined
   }}}
+  chrome.scripting = {executeScript:async options => [{frameId:0,documentId:'source-document',result:options.func.name==='removeChatGPTHook'?{stopped:true,sequence:hookSequence,pending:0}:true}]}
   const coordinator = verificationModule('src/background/network-capture-coordinator.ts',{chrome,setTimeout:callback=>{timers.set(++timerId,callback);return timerId},clearTimeout:id=>timers.delete(id)}, {
     './network-debug-session':{NetworkDebugSession:Debug,detachInterruptedNetworkSession:async()=>{}},
+    './network-hook-session':verificationModule('src/background/network-hook-session.ts',{chrome}),
     './share-capture-coordinator':{hasActiveShareCapture:()=>false},
     './runtime-readiness':{getCaptureReadiness:async()=>({ready:true})},
     '../shared/build-id':{EXTENSION_BUILD_ID:'test'},
@@ -180,6 +189,7 @@ async function coordinatorHarness(mode = 'conversation') {
     '../services/conversation-service':{
       getSavedConversationBySource:async(platform,sourceId,accountId)=>{assert.equal(platform,'gemini');assert.equal(sourceId,cid);assert.equal(accountId,'expected-account');return saved},
       saveVerifiedNetworkConversation:async(payload,authorize)=>{assert.equal(await authorize(),true);writes.push(payload);saved={...payload,id:'local',messages:payload.messages,attachments:[],fileAttachmentPermission:false,imageAttachmentPermission:false};return {conversation:saved,changed:true}},
+      saveConversation:async(payload,saveMode,authorize)=>{assert.equal(saveMode,'manual');assert.equal(await authorize(),true);assert.equal(payload.captureSnapshotComplete,true);assert.ok(payload.messages.every(message=>!message.contentSource));writes.push(payload);saved={...payload,id:'local',messages:payload.messages,attachments:[],fileAttachmentPermission:false,imageAttachmentPermission:false};return {conversation:saved,changed:true}},
       supplementVerifiedNetworkAttachments:async(_id,attachments,authorize)=>{assert.equal(await authorize(),true);assert.equal(attachments.length,0);return saved},
       updateConversationFileAttachmentPermission:async()=>saved,updateConversationImageAttachmentPermission:async()=>saved,
       savePendingNetworkConversation:assert.fail,
@@ -188,16 +198,19 @@ async function coordinatorHarness(mode = 'conversation') {
   const panel = {tab:{id:1},url:'chrome-extension://test/panel.html'}
   const content = (tabId=1) => ({tab:{id:tabId},frameId:0,documentId:tabId===1?'source-document':'share-document',url:tabId===1?sourceUrl:sharedUrl})
   const request = (action,extra={},sender=panel)=>coordinator.handleNetworkCapture({type:'NETWORK_CAPTURE',platform:'gemini',contentScriptBuildId:'test',conversationId:cid,action,...extra},sender)
-  const started = await request('start',{method:'network',operation:'save',mode,shareUrl:sharedUrl})
+  const started = await request('start',{method:'network',operation:'save',mode,shareUrl:sharedUrl,...(hook?{transport:'hook'}:{})})
   for(let tick=0;tick<100;tick++)await Promise.resolve()
   assert.equal(coordinator.isNetworkSavePaused('gemini',cid),true)
   assert.equal(coordinator.isNetworkSavePaused('chatgpt',cid),false,'Gemini must not occupy the ChatGPT source-ID namespace')
   const token=mode==='share'?'share-token':stateToken
-  await request('claim',{documentToken:token},content(mode==='share'?2:1))
-  session.callbacks.response(mode==='share'?wire([[null,[first,second],null,sid]],'ujx1Bf'):wire([[second,first],null]),mode==='share'?'share':'initial',100,{})
+  if (!hook) {
+    await request('claim',{documentToken:token},content(mode==='share'?2:1))
+    session.callbacks.response(mode==='share'?wire([[null,[first,second],null,sid]],'ujx1Bf'):wire([[second,first],null]),mode==='share'?'share':'initial',100,{})
+  }
   for(let tick=0;tick<40;tick++)await Promise.resolve()
   const submit = (action,extra={})=>request(action,{jobId:started.status.id,documentToken:token,...extra},content(mode==='share'?2:1))
-  return {coordinator,writes,request,submit,started,setAccount:value=>{account=value},capture:{...capture,...(mode==='share'?{url:sharedUrl,conversationId:sid}:{})},statuses}
+  const packet = data => { hookSequence++; return submit('hook-packet',{hookPacket:{jobId:started.status.id,sequence:hookSequence,...data}}) }
+  return {coordinator,writes,request,submit,packet,started,get reloads(){return reloads},setAccount:value=>{account=value},capture:{...capture,...(mode==='share'?{url:sharedUrl,conversationId:sid}:{})},statuses}
 }
 for(const mode of ['conversation','share']) {
   const test = await coordinatorHarness(mode)
@@ -223,3 +236,39 @@ assert.equal(changedDisplay.writes.length,0)
 await changedDisplay.submit('error',{capture:changedDisplay.capture,error:'Synthetic display mismatch'})
 assert.equal(changedDisplay.statuses.get(1).phase,'failed','Gemini cannot enter exceptional candidate confirmation')
 console.log('Gemini coordinator verification passed: current/share save, originating account, platform locks, display mismatch, cancellation, separate attachments and no exceptional-save bypass')
+
+for (const freshResponse of [false, true]) {
+  const test = await coordinatorHarness('conversation', true)
+  assert.equal(test.reloads, 0)
+  assert.equal((await test.request('status')).status.phase, 'reading')
+  await assert.rejects(() => test.submit('commit', {capture:test.capture}), /独立核对/, 'Unsealed Hook cannot save')
+  if (freshResponse) {
+    const imageTurn=structuredClone(first); imageTurn[2][0][0]=''
+    const body=wire([[imageTurn],null])
+    await test.packet({kind:'begin',requestId:1,url:'https://gemini.google.com/_/BardChatUi/data/batchexecute?rpcids=hNvQHb'})
+    await test.packet({kind:'chunk',requestId:1,text:body})
+    await test.packet({kind:'end',requestId:1,bytes:new TextEncoder().encode(body).byteLength})
+  }
+  assert.equal((await test.submit('hook-seal')).hookSealed, true)
+  const incomplete=structuredClone(test.capture);incomplete.captureComplete=false
+  await assert.rejects(() => test.submit('commit', {capture:incomplete}), /连续消息/)
+  const missingImage=structuredClone(test.capture);missingImage.attachmentCandidates=[]
+  await assert.rejects(() => test.submit('commit', {capture:missingImage}), /图片归属/)
+  const changed=structuredClone(test.capture);changed.networkEvidence[0].displayText='Unseen replacement'
+  await assert.rejects(() => test.submit('commit', {capture:changed}), /归属已变化/)
+  const committed=await test.submit('commit',{capture:test.capture})
+  assert.equal(committed.status.phase,'attachments')
+  assert.equal(test.writes.length,1)
+  assert.equal(test.writes[0].messages[0].content,'')
+  assert.deepEqual([...test.writes[0].messages[0].attachmentNames],['synthetic.png'])
+  assert.ok(test.writes[0].messages.every(message=>!message.contentSource&&!message.sourceMessageId))
+  const done=await test.submit('attachments',{attachments:[]})
+  assert.equal(done.status.phase,'complete')
+  assert.match(done.status.message,freshResponse?/收到 1 个新接口响应/:/未收到新接口响应/)
+}
+const hookAccount=await coordinatorHarness('conversation',true)
+await hookAccount.submit('hook-seal');hookAccount.setAccount('google-account-1')
+await assert.rejects(()=>hookAccount.submit('commit',{capture:hookAccount.capture}),/独立核对/)
+assert.equal(hookAccount.writes.length,0)
+await hookAccount.request('cancel',{jobId:hookAccount.started.status.id})
+console.log('Gemini Hook coordinator verification passed: no reload, image-only DOM save, fresh/cached response disclosure, sealing, code/source binding and account cancellation')

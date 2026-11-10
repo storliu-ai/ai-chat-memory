@@ -10,6 +10,7 @@ function load(path, dependencies = {}, globals = {}) {
   const code = ts.transpileModule(readFileSync(new URL(`../${path}`, import.meta.url), 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2023 } }).outputText
   const exports = {}
   runInNewContext(code, { exports, URL, TextEncoder, TextDecoder, atob, crypto: webcrypto, ...globals, require(name) {
+    if (Object.hasOwn(dependencies, name)) return dependencies[name]
     if (name.includes('/gemini/')) return verificationModule(`src/adapters/gemini/${name.split('/').at(-1)}.ts`, globals)
     assert.ok(name in dependencies, `Unexpected dependency ${name}`)
     return dependencies[name]
@@ -81,16 +82,16 @@ const tick = async () => { for (let count = 0; count < 60; count++) await Promis
 
 // Exercise the actual isolated-world refresh callback. The last safety check
 // and reload must happen in one synchronous handler, after the worker's checks.
-function contentHarness({ driving = false, missingForever = false } = {}) {
+function contentHarness({ driving = false, missingForever = false, hook = false, gemini = false } = {}) {
   const messages = bus(), events = new Map(), sent = [], pauseChanges = []
   let blockers = [], reloads = 0
   let scans = 0, attachmentCandidates = []
   let complete
   const completed = new Promise(resolve => { complete = resolve })
   const nativeMessages = ['u1', 'a1', 'u2', 'a2'].map((id, index) => ({role:index % 2 ? 'assistant' : 'user',content:`Synthetic visible ${id}`,sourceMessageId:id,sourceTurnId:id}))
-  const snapshot = (early = false) => ({platform:'chatgpt',conversationId:'synthetic-source',url:sourceUrl,title:'Synthetic',accountLabel:'Unknown',messages:early?nativeMessages:nativeMessages.slice(2),captureComplete:true,attachmentCandidates:[{name:early?'earlier.png':'later.png',kind:'image',sourceUrl:null,messageIndex:1,sourceTurnId:early?'a1':'a2'}]})
-  const active = {id:'content-job',conversationId:'synthetic-source',originTabId:1,captureTabId:null,operation:'save',mode:'conversation',method:'network',phase:'reading'}
-  const pageLocation = { hostname: 'chatgpt.com', pathname: '/c/synthetic-source', href: sourceUrl, reload: () => { reloads += 1 } }
+  const snapshot = (early = false) => ({platform:gemini?'gemini':'chatgpt',conversationId:'synthetic-source',url:sourceUrl,title:'Synthetic',accountLabel:'Unknown',messages:early?nativeMessages:nativeMessages.slice(2),captureComplete:true,attachmentCandidates:[{name:early?'earlier.png':'later.png',kind:'image',sourceUrl:null,messageIndex:1,sourceTurnId:early?'a1':'a2'}]})
+  const active = {id:'content-job',conversationId:'synthetic-source',originTabId:1,captureTabId:null,operation:'save',mode:'conversation',method:'network',phase:'reading',...(hook?{transport:'hook'}:{})}
+  const pageLocation = { hostname: gemini?'gemini.google.com':'chatgpt.com', pathname: gemini?'/app/synthetic-source':'/c/synthetic-source', href: sourceUrl, reload: () => { reloads += 1 } }
   const api = load('src/content/network-capture.ts', {
     '../adapters/chatgpt/chatgpt-adapter': { ChatGPTAdapter: class {
       getConversationId() { return 'synthetic-source' }
@@ -99,6 +100,14 @@ function contentHarness({ driving = false, missingForever = false } = {}) {
     } },
     '../adapters/dom-scroll-collector': scroll,
     '../adapters/chatgpt/chatgpt-share-adapter': { ChatGPTShareAdapter: class {} },
+    '../adapters/gemini/gemini-adapter': { GeminiAdapter: class {
+      getConversationId(){return 'synthetic-source'}
+      getMessages(){return nativeMessages.slice(2)}
+      async collectNetworkConversation(){scans++;return snapshot(scans>1)}
+    } },
+    '../adapters/gemini/gemini-share-adapter': { GeminiShareAdapter: class {} },
+    '../adapters/gemini/capture-urls': { getGeminiShareId:()=>null,getGeminiAccountContext:()=> 'google-slot:0' },
+    '../adapters/gemini/capture-page-state': { getGeminiCaptureBlockers:()=>blockers,isGeminiBranchAction:target=>target==='branch',isGeminiConversationSubmission:target=>target==='composer' },
     './attachment-capture': { captureAttachments: async candidates => { assert.ok(driving); attachmentCandidates = candidates; return [] } },
     '../adapters/chatgpt/capture-page-state': { getChatGPTCaptureBlockers: () => blockers, isChatGPTBranchAction: (target) => target === 'branch', isChatGPTConversationSubmission: (target) => target === 'composer' },
     '../shared/build-id': { EXTENSION_BUILD_ID: 'test-build' }, '../shared/network-capture': shared,
@@ -106,6 +115,7 @@ function contentHarness({ driving = false, missingForever = false } = {}) {
     '../shared/runtime-client': { sendRuntimeRequest: async (request) => {
       sent.push(request)
       if (driving) {
+        if(request.action==='hook-seal')return {status:active,paused:true,hookSealed:true}
         if(request.action==='error') { complete();return{status:{...active,phase:'failed'},paused:false} }
         if(request.action==='commit')return {status:{...active,phase:'attachments'},paused:true,attachmentPlan:request.capture.messages.map((message,index)=>({localIndex:index,networkIndex:index,sourceMessageId:message.sourceMessageId,sourceTurnId:message.sourceTurnId})),attachmentPolicy:{saveImages:true,allowFiles:false,maximumBytes:1000,skippedFileStatus:'not-saved'}}
         if(request.action==='attachments') {complete();return{status:{...active,phase:'complete'},paused:false}}
@@ -115,7 +125,7 @@ function contentHarness({ driving = false, missingForever = false } = {}) {
     } },
   }, {
     chrome: { runtime: { id: 'test', onMessage: messages } }, location: pageLocation,
-    window: { setTimeout:(callback)=>queueMicrotask(callback), setInterval: () => 1, clearInterval() {}, addEventListener: (type, callback) => events.set(type, callback) },
+    window: { setTimeout:(callback)=>queueMicrotask(callback), setInterval: () => 1, clearInterval() {}, addEventListener: (type, callback) => events.set(type, callback), removeEventListener: type => events.delete(type) },
     document: { hidden:false, addEventListener: (type, callback) => events.set(type, callback), removeEventListener: (type) => events.delete(type) },
   })
   const message = (request) => {
@@ -161,6 +171,26 @@ await missingHistory.api.initializeNetworkCapturePage()
 await missingHistory.completed
 assert.equal(missingHistory.sent.filter(request=>request.action==='commit').length,0,'A DOM complete flag cannot bypass permanently missing network pages')
 assert.equal(missingHistory.scans,4,'Retries stay bounded within the same task and never refresh or replay requests')
+const hookHistory = contentHarness({driving:true,missingForever:true,hook:true})
+await hookHistory.api.initializeNetworkCapturePage()
+await hookHistory.completed
+assert.equal(hookHistory.scans,1,'Hook saves complete rendered history without waiting for unavailable pre-injection responses')
+assert.equal(hookHistory.reloads,0)
+assert.ok(hookHistory.sent.findIndex(request=>request.action==='hook-seal')<hookHistory.sent.findIndex(request=>request.action==='commit'),'Restore wrappers and drain response packets before committing rendered text')
+
+const geminiHistory = contentHarness({driving:true,missingForever:true,hook:true,gemini:true})
+await geminiHistory.api.initializeNetworkCapturePage()
+await geminiHistory.completed
+assert.equal(geminiHistory.scans,1)
+assert.equal(geminiHistory.reloads,0)
+assert.ok(geminiHistory.sent.find(request=>request.action==='commit'&&request.platform==='gemini'))
+assert.ok(geminiHistory.sent.findIndex(request=>request.action==='hook-seal')<geminiHistory.sent.findIndex(request=>request.action==='commit'))
+const geminiBridge = contentHarness({gemini:true})
+const geminiPage = await geminiBridge.api.initializeNetworkCapturePage()
+geminiPage.bindObserver({setNetworkCapturePaused:()=>{},hasActiveCompleteCapture:()=>false})
+const geminiBinding=geminiBridge.message({type:shared.NETWORK_PAGE_PROBE,jobId:'gemini-bridge-job'})
+assert.equal(geminiBridge.message({type:shared.NETWORK_HOOK_BRIDGE,jobId:'gemini-bridge-job',documentToken:geminiBinding.documentToken,enabled:true}),true,'Gemini current-page Hook bridge must be accepted')
+assert.equal(geminiBridge.message({type:shared.NETWORK_HOOK_BRIDGE,jobId:'gemini-bridge-job',documentToken:geminiBinding.documentToken,enabled:false}),true)
 
 function debugHarness() {
   const event = bus(), detached = bus(), calls = [], bodies = new Map()
@@ -287,18 +317,22 @@ await session.disconnect()
 // Production coordinator + production debugger with fake browser transport.
 // Probe jobs must never invoke a save service. Save jobs exercise the actual
 // parser/coordinator/debug transport with an authorized database boundary.
-function coordinatorHarness({ stored = [], ownership = true, saving = false } = {}) {
+function coordinatorHarness({ stored = [], ownership = true, saving = false, existingRecord = null } = {}) {
   const debug = debugHarness()
   const statuses = new Map(stored.map((status) => [status.originTabId, structuredClone(status)]))
   const timers = new Map(), tabCalls = [], probeOptions = [], tabs = new Map([[1, { id: 1, url: sourceUrl }], [2, { id: 2, url: sourceUrl }]])
-  let sequence = 10, timerId = 0, reloads = 0, claims = [], blockers = [], probeHook = null
+  let sequence = 10, timerId = 0, reloads = 0, claims = [], blockers = [], probeHook = null, hookSequence = 0
   const states = new Map([1, 2].map((id) => [id, { url: sourceUrl, conversationId: 'synthetic-source', documentToken: `document-${id}`, contentScriptBuildId: 'test-build', blockers: [], branchRevision: 0 }]))
   let coordinator
-  let savedRecord = null
+  let savedRecord = existingRecord
   const writes = []
   const rendered = [{ role: 'user', content: 'Synthetic user question with a unique native anchor', sourceMessageId: 'u' }, { role: 'assistant', content: 'Synthetic assistant answer with a unique native anchor', sourceMessageId: 'a' }]
   const capture = { platform: 'chatgpt', conversationId: 'synthetic-source', title: 'Synthetic title', url: sourceUrl, messages: rendered, accountIdentifier: null, accountLabel: 'Unknown' }
   debug.chrome.runtime = { getURL: (path) => `chrome-extension://test/${path}`, sendMessage: async () => undefined }
+  debug.chrome.scripting = { executeScript: async options => {
+    tabCalls.push(['inject', options.world, options.func.name])
+    return [{frameId:0,documentId:'native-0',result:options.func.name==='removeChatGPTHook'?{stopped:true,sequence:hookSequence,pending:0}:true}]
+  } }
   debug.chrome.tabs = {
     query: async () => [...tabs.values()],
     create: async (options) => { tabCalls.push(['create', options]); const tab = { id: ++sequence, url: options.url }; tabs.set(tab.id, tab); return tab },
@@ -312,6 +346,7 @@ function coordinatorHarness({ stored = [], ownership = true, saving = false } = 
     },
     remove: async (id) => { tabCalls.push(['remove', id]); tabs.delete(id) },
     sendMessage: async (id, message, options) => {
+      if (message.type === shared.NETWORK_HOOK_BRIDGE) return true
       if (message.type === shared.NETWORK_PAGE_CONTEXT) return structuredClone(capture)
       if (message.type === shared.NETWORK_PAGE_PROBE) {
         probeOptions.push(options)
@@ -339,6 +374,14 @@ function coordinatorHarness({ stored = [], ownership = true, saving = false } = 
     '../db/settings': { getSettings: async () => ({ saveImages: false, fileSavePolicy: 'never', attachmentMaxSizeMb: 10 }) },
     '../services/conversation-service': {
       getSavedConversationBySource: async () => savedRecord,
+      saveConversation: async (payload, mode, authorize) => {
+        assert.equal(saving, true); assert.equal(mode, 'manual'); assert.equal(await authorize(), true)
+        assert.equal(payload.captureSnapshotComplete, true)
+        assert.ok(payload.messages.every(message => message.contentSource === undefined))
+        writes.push({type:'rendered-body',payload:structuredClone(payload)})
+        savedRecord = {...payload,id:'synthetic-local-record',imageAttachmentPermission:false,fileAttachmentPermission:false,important:true,attachments:[]}
+        return {conversation:savedRecord,changed:true}
+      },
       saveVerifiedNetworkConversation: async (payload, authorize) => {
         assert.equal(saving, true, 'Probe jobs must not write conversation content')
         assert.equal(await authorize(), true)
@@ -366,12 +409,15 @@ function coordinatorHarness({ stored = [], ownership = true, saving = false } = 
     './runtime-readiness': { getCaptureReadiness: async () => ({ ready: true }) },
     '../db/network-capture-jobs': { readNetworkCaptureJobs: async () => [...statuses.values()], putNetworkCaptureJob: async (status) => { statuses.set(status.originTabId, structuredClone(status)) }, deleteNetworkCaptureJob: async (id) => { statuses.delete(id) } },
     '../shared/build-id': { EXTENSION_BUILD_ID: 'test-build' }, '../shared/network-capture': shared, '../shared/share-capture': share,
-    './network-debug-session': debug.api, './share-capture-coordinator': { hasActiveShareCapture: () => false },
+    './network-debug-session': debug.api, './network-hook-session': verificationModule('src/background/network-hook-session.ts', { chrome: debug.chrome }), './share-capture-coordinator': { hasActiveShareCapture: () => false },
   }, { chrome: debug.chrome, setTimeout: (callback) => { timers.set(++timerId, callback); return timerId }, clearTimeout: (id) => timers.delete(id) })
   const sender = (id = 1) => ({ tab: { id }, frameId: 8, url: 'chrome-extension://test/panel.html' })
   const action = (action, more = {}, id = 1) => coordinator.handleNetworkCapture({ type: 'NETWORK_CAPTURE', contentScriptBuildId: 'test-build', action, conversationId: 'synthetic-source', ...more }, sender(id))
-  const start = (mode = 'conversation', operation = 'probe') => action('start', { mode, operation, method: 'network', shareUrl })
-  const sourceAction = (action, more = {}) => coordinator.handleNetworkCapture({ type: 'NETWORK_CAPTURE', contentScriptBuildId: 'test-build', conversationId: 'synthetic-source', documentToken: states.get(1).documentToken, action, ...more }, { tab: { id: 1 }, frameId: 0, documentId: `native-${reloads}`, url: sourceUrl })
+  const start = (mode = 'conversation', operation = 'probe', transport) => action('start', { mode, operation, method: 'network', shareUrl, ...(transport?{transport}:{}) })
+  const sourceAction = (action, more = {}) => {
+    if(action==='hook-packet')hookSequence=more.hookPacket.sequence
+    return coordinator.handleNetworkCapture({ type: 'NETWORK_CAPTURE', contentScriptBuildId: 'test-build', conversationId: 'synthetic-source', documentToken: states.get(1).documentToken, action, ...more }, { tab: { id: 1 }, frameId: 0, documentId: `native-${reloads}`, url: sourceUrl })
+  }
   const captureAction = (action, more = {}) => coordinator.handleNetworkCapture({ type: 'NETWORK_CAPTURE', contentScriptBuildId: 'test-build', action, documentToken: 'share-document', ...more }, { tab: { id: 11 }, frameId: 0, documentId: 'native-share-document', url: shareUrl })
   return { ...debug, coordinator, statuses, writes, capture, sourceAction, captureAction, tabCalls, probeOptions, timers, states, action, start, get reloads() { return reloads }, setBlockers: (value) => { blockers = value }, setProbeHook: (value) => { probeHook = value } }
 }
@@ -611,4 +657,51 @@ assert.equal(rejectedShare.status.phase, 'failed', 'Missing source identity cann
 assert.equal(harness.writes.length, 0)
 assert.equal(harness.coordinator.isNetworkSavePaused('chatgpt', 'synthetic-source'), false)
 
-console.log('network capture verification passed: safety, exact targets, large bodies, document/loader binding, probe isolation, independent network authorization, one body commit, separate attachments, sharing, deletion, cancellation and restart cleanup')
+// The default UI's on-demand path shares task/attachment lifecycle, but cannot
+// acquire the debugger transport's authority to save unrendered source text.
+harness = coordinatorHarness({ saving: true })
+harness.setBlockers(['draft', 'attachment'])
+started = await harness.start('conversation', 'save', 'hook'); await tick()
+let hookState = await harness.action('status')
+assert.equal(hookState.status.transport, 'hook')
+assert.equal(hookState.status.phase, 'reading')
+assert.equal(harness.reloads, 0, 'Hook never refreshes even with a draft or pending attachment')
+assert.equal(harness.calls.length, 0, 'Hook must not attach the debugger')
+assert.equal(harness.tabCalls.filter(call=>call[0]==='inject'&&call[2]==='installChatGPTHook').length,1)
+await assert.rejects(harness.sourceAction('commit',{jobId:started.status.id,capture:{...harness.capture,captureComplete:true}}),/独立核对/)
+assert.equal(harness.writes.length,0,'Saving requires wrappers to be removed and all posted packets drained')
+assert.equal((await harness.sourceAction('hook-seal',{jobId:started.status.id})).hookSealed,true)
+await assert.rejects(harness.sourceAction('commit',{jobId:started.status.id,capture:{...harness.capture,captureComplete:false}}),/连续消息/)
+await assert.rejects(harness.sourceAction('commit',{jobId:started.status.id,capture:{...harness.capture,captureComplete:true,messages:harness.capture.messages.map(message=>({...message,sourceMessageId:undefined}))}}),/原生消息身份/)
+hookState=await harness.sourceAction('commit',{jobId:started.status.id,capture:{...harness.capture,captureComplete:true}})
+assert.equal(hookState.status.phase,'attachments')
+assert.equal(harness.writes[0].type,'rendered-body')
+assert.equal(harness.writes[0].payload.captureSnapshotComplete,true)
+assert.ok(harness.writes[0].payload.messages.every(message=>message.contentSource===undefined))
+hookState=await harness.sourceAction('attachments',{jobId:started.status.id,attachments:[]})
+assert.equal(hookState.status.phase,'complete')
+assert.match(hookState.status.message,/未收到新接口响应/,'A complete DOM save must disclose when it did not see a fresh network response')
+assert.equal(harness.coordinator.isNetworkSavePaused('chatgpt','synthetic-source'),false)
+
+harness=coordinatorHarness({saving:true,existingRecord:{id:'synthetic-local-record',pinned:true,pendingCapture:{source:'page',reason:'Synthetic incomplete capture'},messages:[{role:'user',content:'Synthetic older pending message',sourceMessageId:'not-rendered-this-time'}]}})
+started=await harness.start('conversation','save','hook');await tick()
+await harness.sourceAction('hook-seal',{jobId:started.status.id})
+await harness.sourceAction('commit',{jobId:started.status.id,capture:{...harness.capture,captureComplete:true}})
+assert.equal(harness.writes[0].payload.supplementOnly,true,'Pending records must use the existing coverage-aware conservative supplement gate')
+assert.deepEqual([...harness.writes[0].payload.supplementVerifiedMessageIds],['u','a'],'Only actually rendered native IDs may establish pending-message coverage')
+await harness.sourceAction('attachments',{jobId:started.status.id,attachments:[]})
+
+for(const reason of ['cancel','branch','restart']) {
+  harness=coordinatorHarness({saving:true})
+  started=await harness.start('conversation','save','hook');await tick()
+  await assert.rejects(harness.coordinator.handleNetworkCapture({type:'NETWORK_CAPTURE',action:'hook-packet',conversationId:'synthetic-source',jobId:started.status.id,documentToken:'document-1',hookPacket:{jobId:started.status.id,sequence:1,kind:'error'}},{tab:{id:1},frameId:0,documentId:'another-native-document',url:sourceUrl}),/当前采集文档/)
+  if(reason==='cancel')await harness.action('cancel',{jobId:started.status.id})
+  if(reason==='branch'){harness.states.get(1).branchRevision++;await harness.action('status')}
+  if(reason==='restart'){harness=coordinatorHarness({stored:[...harness.statuses.values()],saving:true});await harness.coordinator.initializeNetworkCaptureJobs()}
+  assert.equal(harness.coordinator.isNetworkSavePaused('chatgpt','synthetic-source'),false)
+  assert.equal(harness.writes.length,0)
+  assert.ok(harness.tabCalls.some(call=>call[0]==='inject'&&call[2]==='removeChatGPTHook'),'Every termination path must attempt exact-task wrapper removal')
+  assert.equal(harness.calls.length,0)
+}
+
+console.log('network capture verification passed: debugger and on-demand hook lifecycle, no-refresh rendered saves, source authority, attachments, document binding, sealing, cancellation and restart cleanup')

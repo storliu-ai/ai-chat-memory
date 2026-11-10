@@ -1,9 +1,10 @@
 import { inspectChatGPTResponseShape } from '../adapters/chatgpt/network-response'
 import { ChatGPTNetworkEvidence } from '../adapters/chatgpt/network-evidence'
 import { GeminiNetworkEvidence } from '../adapters/gemini/network-evidence'
+import { inspectGeminiHookResponse, prepareGeminiHookCapture, matchesGeminiHookSource, findGeminiHookMessageIndex } from '../adapters/gemini/hook-capture'
 import { getGeminiSourceId, getGeminiSourceUrl, getGeminiAccountContext, normalizeGeminiShareUrl, resolveGeminiShareUrl } from '../adapters/gemini/capture-urls'
 import { getSettings } from '../db/settings'
-import { getSavedConversationBySource, savePendingNetworkConversation, saveVerifiedNetworkConversation, supplementVerifiedNetworkAttachments, updateConversationFileAttachmentPermission, updateConversationImageAttachmentPermission } from '../services/conversation-service'
+import { getSavedConversationBySource, saveConversation, savePendingNetworkConversation, saveVerifiedNetworkConversation, supplementVerifiedNetworkAttachments, updateConversationFileAttachmentPermission, updateConversationImageAttachmentPermission } from '../services/conversation-service'
 import { isChatMessage, hasValidConversationAttachments } from '../services/validation'
 import type { Conversation, ConversationSavePayload, ExtractedConversation, PendingCapture } from '../shared/models'
 import { findShareAnchor } from '../shared/share-capture'
@@ -17,6 +18,7 @@ import {
 } from '../shared/network-capture'
 import { getChatGPTSourceId, normalizeChatGPTShareUrl } from '../shared/share-capture'
 import { detachInterruptedNetworkSession, NetworkDebugSession } from './network-debug-session'
+import { NetworkHookSession, removeInterruptedHook } from './network-hook-session'
 import { hasActiveShareCapture } from './share-capture-coordinator'
 
 interface Job {
@@ -32,7 +34,7 @@ interface Job {
   navigationCount: number
   allowedNavigation: boolean
   rebound: boolean
-  session?: NetworkDebugSession
+  session?: NetworkDebugSession | NetworkHookSession
   finishing?: Promise<void>
   launch?: Promise<void>
   timer?: ReturnType<typeof setTimeout>
@@ -170,7 +172,7 @@ async function failOrReview(job: Job, message: string, capture?: ExtractedConver
       ? normalizeChatGPTShareUrl(rendered.url) !== job.url
       : getChatGPTSourceId(rendered.url) !== job.status.conversationId || rendered.conversationId !== job.status.conversationId)) throw new Error('候选内容身份无法核对')
     let messages: ExtractedConversation['messages'] | null = null
-    try { messages = job.evidence?.reviewCandidate(rendered.messages) ?? null } catch { /* An incomplete chain can use only rendered page text. */ }
+    try { messages = job.status.transport === 'hook' ? null : job.evidence?.reviewCandidate(rendered.messages) ?? null } catch { /* An incomplete chain can use only rendered page text. */ }
     const candidateSource = messages ? 'network' : 'page'
     messages ??= rendered.messages.map((entry) => ({ ...entry }))
     const firstUser = messages.findIndex((entry) => entry.role === 'user')
@@ -215,7 +217,8 @@ export function initializeNetworkCaptureJobs(): Promise<void> {
       if (!isNetworkCaptureActive(status)) continue
       const target = status.mode === 'share' ? status.captureTabId : status.originTabId
       if (target !== null && await verifyOwnership(target, status.id)) {
-        await detachInterruptedNetworkSession(target)
+        if (status.transport === 'hook') await removeInterruptedHook(target, status.id)
+        else await detachInterruptedNetworkSession(target)
         if (status.mode === 'share' && target !== status.originTabId) job.ownsTab = true
       }
       await finish(job, 'failed', '插件后台已重启，采集已停止，请重新发起')
@@ -238,8 +241,8 @@ async function launch(job: Job): Promise<void> {
       await persist(job)
       if (job.finishing) return
     }
-    job.session = new NetworkDebugSession(tabId, { platform: jobPlatform(job), mode: status.mode, id: status.mode === 'share' ? job.url.split('/').at(-1)! : status.conversationId, sourceId: status.conversationId }, {
-      navigation: (url, sameDocument) => {
+    const callbacks = {
+      navigation: (url: string, sameDocument: boolean) => {
         if (job.finishing) return false
         const same = status.mode === 'share' ? shareUrl(url, jobPlatform(job)) === job.url : getSourceId(url, jobPlatform(job)) === status.conversationId && (jobPlatform(job) !== 'gemini' || getGeminiAccountContext(url) === job.accountContext)
         if (!same) return false
@@ -249,14 +252,15 @@ async function launch(job: Job): Promise<void> {
         job.navigationCount += 1
         return job.navigationCount === 1
       },
-      failure: (message) => { void failOrReview(job, message) },
-      response: (body, endpoint, bytes, pagination) => {
+      failure: (message: string) => { void failOrReview(job, message) },
+      response: (body: string, endpoint: import('../shared/network-capture').CaptureEndpoint, bytes: number, pagination: import('../adapters/chatgpt/network-evidence').NetworkRequestEvidence) => {
         if (job.finishing || job.status.phase === 'awaiting-confirmation' || job.navigationCount !== 1) return
         try {
-          const summary = jobPlatform(job) === 'gemini' ? { nodeCount: 0, branchId: null } : inspectChatGPTResponseShape(body, endpoint)
+          const geminiHook = jobPlatform(job) === 'gemini' && status.transport === 'hook'
+          const summary = geminiHook ? inspectGeminiHookResponse(body, status.conversationId) : jobPlatform(job) === 'gemini' ? { nodeCount: 0, branchId: null } : inspectChatGPTResponseShape(body, endpoint)
           if (summary.branchId && job.branchId && summary.branchId !== job.branchId) { void finish(job, 'cancelled', '当前分支已变化，请重新发起采集'); return }
           if (summary.branchId) job.branchId = summary.branchId
-          if (job.status.operation === 'save' || jobPlatform(job) === 'gemini') {
+          if (!geminiHook && (job.status.operation === 'save' || jobPlatform(job) === 'gemini')) {
             const target = { mode: status.mode, id: status.mode === 'share' ? job.url.split('/').at(-1)! : status.conversationId, sourceId: status.conversationId }
             job.evidence ??= jobPlatform(job) === 'gemini' ? new GeminiNetworkEvidence(target) : new ChatGPTNetworkEvidence(target)
             job.evidence.add(body, endpoint, pagination)
@@ -273,9 +277,23 @@ async function launch(job: Job): Promise<void> {
           void failOrReview(job, error instanceof Error ? error.message : '响应结构验证失败，本次未保存对话')
         }
       },
-    })
+    }
+    job.session = status.transport === 'hook'
+      ? new NetworkHookSession(tabId, status.id, status.conversationId, job.sourceToken, callbacks, jobPlatform(job))
+      : new NetworkDebugSession(tabId, { platform: jobPlatform(job), mode: status.mode, id: status.mode === 'share' ? job.url.split('/').at(-1)! : status.conversationId, sourceId: status.conversationId }, callbacks)
+    if (status.transport === 'hook') job.navigationCount = 1
     await job.session.connect()
     if (job.finishing) return
+    if (job.session instanceof NetworkHookSession) {
+      job.sourceDocumentId = job.session.documentId
+      const current = await probe(tabId, status.id, job.sourceToken, job.sourceDocumentId)
+      if (!validSource(job, current) || current.blockers.some(blocker => ['editing', 'generating', 'unknown'].includes(blocker))) throw new Error('页面身份或回答状态已变化，临时监听已停止')
+      job.rebound = true
+      status.phase = 'reading'
+      status.message = '临时监听已启用，正在滑动核对页面历史；本次不会刷新'
+      await persist(job); await notify(job)
+      return
+    }
     const latest = await probe(status.originTabId, status.id, job.sourceToken, job.sourceDocumentId)
     if (!validSource(job, latest)) throw new Error('原对话身份或分支已变化，请重新发起验证')
     if (status.mode === 'conversation' && latest.blockers.length) throw new Error('页面输入或回答状态已变化，未刷新；请处理后重新发起')
@@ -310,7 +328,7 @@ async function launch(job: Job): Promise<void> {
 }
 
 function result(job?: Job, blockers?: CaptureBlocker[], ownedPage = false): NetworkCaptureResponse {
-  return { status: job ? { ...job.status } : null, ...(job?.saved ? { savedConversationId: job.saved.id } : {}), paused: !!job && isNetworkCaptureActive(job.status), networkComplete: job?.status.phase !== 'awaiting-confirmation' && job?.evidence?.complete === true && !job.session?.pendingCount, needsAttachmentScan: job?.evidence?.needsAttachmentScan ?? true, ...(blockers?.length ? { blockers } : {}), ...(ownedPage ? { ownedPage: true } : {}) }
+  return { status: job ? { ...job.status } : null, ...(job?.saved ? { savedConversationId: job.saved.id } : {}), paused: !!job && isNetworkCaptureActive(job.status), networkComplete: job?.status.phase !== 'awaiting-confirmation' && job?.evidence?.complete === true && !job.session?.pendingCount, hookSealed: job?.session instanceof NetworkHookSession && job.session.sealed, needsAttachmentScan: job?.evidence?.needsAttachmentScan ?? true, ...(blockers?.length ? { blockers } : {}), ...(ownedPage ? { ownedPage: true } : {}) }
 }
 
 async function readContext(tabId: number, token: string, documentId?: string): Promise<(ExtractedConversation & { nativePinned?: boolean }) | null> {
@@ -322,7 +340,7 @@ async function readContext(tabId: number, token: string, documentId?: string): P
 }
 
 async function authorized(job: Job): Promise<boolean> {
-  if (job.finishing || !['reading', 'saving', 'attachments'].includes(job.status.phase) || !job.rebound || job.session?.pendingCount || !job.evidence?.complete) return false
+  if (job.finishing || !['reading', 'saving', 'attachments'].includes(job.status.phase) || !job.rebound || job.session?.pendingCount || (job.status.transport === 'hook' ? !(job.session instanceof NetworkHookSession && job.session.sealed) : !job.evidence?.complete)) return false
   if (!(await getCaptureReadiness(EXTENSION_BUILD_ID)).ready) return false
   const state = await probe(job.status.originTabId, undefined, job.sourceToken, job.sourceDocumentId).catch(() => null)
   if (!state || !validSource(job, state) || state.blockers.some((blocker) => ['generating', 'editing'].includes(blocker)) || job.finishing) return false
@@ -341,7 +359,14 @@ async function saveNetworkResult(job: Job, request: NetworkCaptureRequest): Prom
     const capture = request.capture
     if (!capture || capture.platform !== platform || !Array.isArray(capture.messages) || capture.messages.length > 10_000 || !capture.messages.every(isChatMessage) || JSON.stringify(capture).length > 12_500_000 || (capture.attachmentCandidates?.length ?? 0) > 100) throw new Error('页面核对消息无效或超出容量')
     if (job.status.mode === 'share' ? shareUrl(capture.url, platform) !== job.url : getSourceId(capture.url, platform) !== job.status.conversationId || capture.conversationId !== job.status.conversationId) throw new Error('接口核对页身份不一致')
-    const messages = job.evidence instanceof GeminiNetworkEvidence ? job.evidence.verify(capture.messages, true, capture.networkEvidence) : job.evidence!.verify(capture.messages)
+    const hook = job.status.transport === 'hook'
+    if (hook && capture.captureComplete !== true) throw new Error('页面历史边界或连续消息尚未完整核对，请选择 DOM 或刷新补采')
+    const geminiHook = hook && platform === 'gemini'
+    if (hook && !geminiHook && (capture.messages.some(message => !message.sourceMessageId) || new Set(capture.messages.map(message => message.sourceMessageId)).size !== capture.messages.length)) throw new Error('页面原生消息身份缺失或重复，请重试或选择 DOM')
+    // Hook bodies are page-originated hints. Persist only the independently
+    // collected rendered messages, without trusted-network provenance.
+    if (hook && job.evidence?.complete) job.evidence.verify(capture.messages)
+    const messages = geminiHook ? prepareGeminiHookCapture(capture) : hook ? capture.messages : job.evidence instanceof GeminiNetworkEvidence ? job.evidence.verify(capture.messages, true, capture.networkEvidence) : job.evidence!.verify(capture.messages)
     const current = await readContext(job.status.originTabId, job.sourceToken, job.sourceDocumentId)
     const existing = await getSavedConversationBySource(platform, job.status.conversationId, job.accountId)
     const source = current ?? job.source
@@ -363,18 +388,20 @@ async function saveNetworkResult(job: Job, request: NetworkCaptureRequest): Prom
       }
       return false
     }
-    if (job.evidence instanceof GeminiNetworkEvidence) {
+    if (geminiHook) {
+      if (!job.source || !matchesGeminiHookSource(capture, job.source) || !matchesGeminiHookSource(capture, source)) throw new Error('Gemini 页面问答、代码或图片归属已变化，本次未保存')
+    } else if (job.evidence instanceof GeminiNetworkEvidence) {
       const share = job.status.mode === 'share'
       if (!job.evidence.matchesSource(source, false, share) || !job.source || !job.evidence.matchesSource(job.source, !share, share)) throw new Error('Gemini 原对话与接口分支无法绑定；分享采集需在原页显示分享末轮，或更新整条对话分享')
     } else {
       if (job.status.mode === 'share' && ![source.messages, job.source?.messages ?? [], existing?.messages ?? []].some(shareSourceMatches)) throw new Error('分享接口正文与原对话缺少唯一消息锚点，请更新正确的整条对话分享')
-      if (job.status.mode === 'conversation' && job.sourceRendered && job.source?.messages.length) job.evidence!.verify(job.source.messages.filter((message) => !!message.sourceMessageId), false)
+      if (!hook && job.status.mode === 'conversation' && job.sourceRendered && job.source?.messages.length) job.evidence!.verify(job.source.messages.filter((message) => !!message.sourceMessageId), false)
     }
     job.attachmentPlan = capture.messages.map((message, localIndex) => {
       const networkIndex = platform === 'gemini' ? localIndex : messages.findIndex((entry) => entry.sourceMessageId === message.sourceMessageId)
       return { localIndex, networkIndex, sourceMessageId: messages[networkIndex]?.sourceMessageId ?? '', sourceTurnId: messages[networkIndex]?.sourceTurnId }
     }).filter((entry) => entry.networkIndex >= 0)
-    const legacyBindings = platform === 'gemini' ? (existing?.messages ?? []).flatMap((previous) => {
+    const legacyBindings = platform === 'gemini' && !hook ? (existing?.messages ?? []).flatMap((previous) => {
       if (messages.some((message) => message.sourceMessageId === previous.sourceMessageId && message.role === previous.role)) return []
       const candidates = capture.messages.flatMap((message, index) => message.role === previous.role && message.content === previous.content ? [index] : [])
       return candidates.length === 1 && existing!.messages.filter((message) => message.role === previous.role && message.content === previous.content).length === 1
@@ -382,15 +409,22 @@ async function saveNetworkResult(job: Job, request: NetworkCaptureRequest): Prom
     }) : []
     if (platform === 'gemini' && job.status.mode === 'conversation' && existing?.attachments?.some((attachment) => {
       const previous = existing.messages[attachment.messageIndex ?? -1]
-      return !previous || !messages.some((message) => message.sourceMessageId === previous.sourceMessageId && message.role === previous.role) && !legacyBindings.some((binding) => binding.previous === previous)
+      return !previous || (geminiHook ? findGeminiHookMessageIndex(messages, existing.messages, attachment.messageIndex ?? -1) < 0 : !messages.some((message) => message.sourceMessageId === previous.sourceMessageId && message.role === previous.role) && !legacyBindings.some((binding) => binding.previous === previous))
     })) throw new Error('已有附件无法与本次 Gemini 消息唯一对应，已保留原记录；请使用 DOM 更新')
-    job.status.phase = 'saving'; job.status.message = '接口历史已完整核对，正在保存正文…'
+    job.status.phase = 'saving'; job.status.message = hook ? '页面历史已完整核对，临时监听已撤销，正在保存正文…' : '接口历史已完整核对，正在保存正文…'
     await persist(job); await notify(job)
-    const saved = await saveVerifiedNetworkConversation({
+    const payload: ConversationSavePayload = {
       platform, accountId: job.accountId ?? 'unknown', accountLabel: source.accountLabel, accountSource: source.accountIdentifier ? 'detected' : 'unknown',
       conversationId: job.status.conversationId, url: platform === 'gemini' ? getGeminiSourceUrl(source.url)! : `https://chatgpt.com/c/${job.status.conversationId}`, title: source.title,
       messages, pinned: existing?.pinned ?? current?.nativePinned ?? false, contentHash: await createContentHash(source.title, messages), ...(job.status.mode === 'share' ? { supplementOnly: true } : {}),
-    }, () => authorized(job), legacyBindings)
+      ...(hook ? {
+        captureSnapshotComplete: true,
+        // A complete page from an older branch cannot silently clear pending
+        // messages that this sweep did not actually render and identify.
+        ...(existing?.pendingCapture ? { supplementOnly: true, supplementVerifiedMessageIds: capture.messages.map(message => message.sourceMessageId!) } : {}),
+      } : {}),
+    }
+    const saved = hook ? await saveConversation(payload, 'manual', () => authorized(job)) : await saveVerifiedNetworkConversation(payload, () => authorized(job), legacyBindings)
     if (!saved) throw new Error('接口正文保存未确认')
     job.status.bodySaved = true
     if (job.finishing) {
@@ -400,7 +434,9 @@ async function saveNetworkResult(job: Job, request: NetworkCaptureRequest): Prom
       return result(job)
     }
     job.saved = saved.conversation
-    job.attachmentPlan = job.attachmentPlan.map((entry) => ({ ...entry, networkIndex: job.saved!.messages.findIndex((message) => message.sourceMessageId === entry.sourceMessageId) }))
+    job.attachmentPlan = job.attachmentPlan.map((entry) => ({ ...entry, networkIndex: geminiHook ? findGeminiHookMessageIndex(job.saved!.messages, messages, entry.localIndex) : job.saved!.messages.findIndex((message) => message.sourceMessageId === entry.sourceMessageId) }))
+    if (job.attachmentPlan.some(entry => entry.networkIndex < 0 && capture.attachmentCandidates?.some(candidate => candidate.messageIndex === entry.localIndex))) throw new Error('正文已保存，附件与保存结果无法唯一绑定，已有附件已保留')
+    job.attachmentPlan = job.attachmentPlan.filter(entry => entry.networkIndex >= 0)
     if (!existing) {
       if (job.allowFiles) job.saved = await updateConversationFileAttachmentPermission(job.saved.id, true)
       if (job.saveImages !== undefined) job.saved = await updateConversationImageAttachmentPermission(job.saved.id, job.saveImages)
@@ -421,7 +457,7 @@ async function saveNetworkResult(job: Job, request: NetworkCaptureRequest): Prom
     const settings = await getSettings()
     const incoming = (request.attachments ?? []).map((attachment) => {
       const message = latest.messages[attachment.messageIndex ?? -1]
-      const plan = job.attachmentPlan?.find((entry) => entry.networkIndex === attachment.messageIndex && entry.sourceMessageId === message?.sourceMessageId)
+      const plan = job.attachmentPlan?.find((entry) => entry.networkIndex === attachment.messageIndex && (entry.sourceMessageId ? entry.sourceMessageId === message?.sourceMessageId : job.status.transport === 'hook' && platform === 'gemini' && !!message && job.saved!.messages[entry.networkIndex]?.role === message.role && job.saved!.messages[entry.networkIndex]?.content === message.content && job.saved!.messages[entry.networkIndex]?.sourceOrder === message.sourceOrder))
       if (!plan || !message?.attachmentNames?.includes(attachment.name)) throw new Error('附件不属于本轮已核实的消息')
       const allowed = attachment.kind === 'image' ? latest.imageAttachmentPermission ?? settings.saveImages : settings.fileSavePolicy === 'per-conversation' && latest.fileAttachmentPermission
       return allowed ? attachment : { ...attachment, status: attachment.kind === 'file' && settings.fileSavePolicy === 'per-conversation' ? 'confirmation-required' as const : 'not-saved' as const, dataUrl: undefined }
@@ -430,7 +466,8 @@ async function saveNetworkResult(job: Job, request: NetworkCaptureRequest): Prom
     job.status.savedAttachmentCount = (saved.attachments ?? []).filter((entry) => entry.status === 'saved').length
     job.status.failedAttachmentCount = incoming.filter((entry) => ['unavailable', 'too-large'].includes(entry.status)).length
     const reason = job.status.failedAttachmentCount ? `；${job.status.failedAttachmentCount} 个附件未复制（不可读取或超出容量），已保留正文和既有附件` : ''
-    await finish(job, saved.pendingCapture ? 'partial' : 'complete', `接口采集已保存 ${saved.messages.length} 条消息、${job.status.savedAttachmentCount} 个本地附件${reason}${saved.pendingCapture ? '；旧快照未覆盖全部待补全消息，请更新分享或使用本页采集' : ''}`)
+    const prefix = job.status.transport === 'hook' ? `无刷新采集已按完整页面保存（${job.status.responseCount ? `收到 ${job.status.responseCount} 个新接口响应` : '未收到新接口响应'}），共` : '接口采集已保存'
+    await finish(job, saved.pendingCapture ? 'partial' : 'complete', `${prefix} ${saved.messages.length} 条消息、${job.status.savedAttachmentCount} 个本地附件${reason}${saved.pendingCapture ? '；旧快照未覆盖全部待补全消息，请更新分享或使用本页采集' : ''}`)
     return { ...result(job), savedConversationId: saved.id }
   }
   throw new Error('未知的接口保存操作')
@@ -444,6 +481,12 @@ export async function handleNetworkCapture(request: NetworkCaptureRequest, sende
   const isPanel = sender.url?.split(/[?#]/)[0] === chrome.runtime.getURL('panel.html')
   const host = platform === 'gemini' ? 'https://gemini.google.com/' : 'https://chatgpt.com/'
   if (tabId === undefined || !isPanel && (sender.frameId !== 0 || !sender.url?.startsWith(host))) throw new Error('接口验证只能从原对话面板或授权页面操作')
+  if (request.action === 'hook-packet') {
+    const job = jobs.get(tabId)
+    if (isPanel || !job || job.finishing || job.status.phase === 'awaiting-confirmation' || !(job.session instanceof NetworkHookSession) || sender.documentId !== job.session.documentId || request.documentToken !== job.sourceToken || request.jobId !== job.status.id || getSourceId(sender.url ?? '', platform) !== job.status.conversationId || !request.hookPacket) throw new Error('临时响应不属于当前采集文档')
+    job.session.accept(request.hookPacket)
+    return result(job)
+  }
   if (request.action === 'claim' && !isPanel) {
     const job = [...jobs.values()].find((candidate) => jobPlatform(candidate) === platform && isNetworkCaptureActive(candidate.status) && (candidate.status.originTabId === tabId || candidate.status.captureTabId === tabId))
     if (!job || job.finishing) return result()
@@ -498,7 +541,9 @@ export async function handleNetworkCapture(request: NetworkCaptureRequest, sende
     const occupied = activeJob(sourceId, platform)
     if (occupied || hasActiveShareCapture(sourceId, platform) || state.blockers.includes('busy')) return { ...result(occupied, ['busy']), canControl: occupied?.status.originTabId === tabId }
     if ([...jobs.values()].some((job) => isNetworkCaptureActive(job.status) && job.status.originTabId === tabId)) return result(undefined, ['busy'])
-    if (request.mode === 'conversation' && state.blockers.length) return result(undefined, state.blockers)
+    if (request.transport !== undefined && !['hook', 'debugger'].includes(request.transport) || request.transport === 'hook' && request.mode !== 'conversation') throw new Error('临时监听仅支持当前对话')
+    const blockers = request.transport === 'hook' ? state.blockers.filter(blocker => blocker !== 'draft' && blocker !== 'attachment') : state.blockers
+    if (request.mode === 'conversation' && blockers.length) return result(undefined, blockers)
     if ([...jobs.values()].filter((job) => isNetworkCaptureActive(job.status)).length >= 3) throw new Error('请等待其他接口验证结束后重试')
     const url = request.mode === 'share' ? platform === 'gemini' ? await resolveGeminiShareUrl(request.shareUrl) : normalizeChatGPTShareUrl(request.shareUrl) : platform === 'gemini' ? getGeminiSourceUrl(state.url) : `https://chatgpt.com/c/${sourceId}`
     if (!url) throw new Error('请先粘贴当前完整对话的有效分享链接')
@@ -516,7 +561,7 @@ export async function handleNetworkCapture(request: NetworkCaptureRequest, sende
       if (!source || source.conversationId !== sourceId || !source.messages.length) throw new Error('原对话没有可核对的页面或本地消息，请显示对话后重试')
     }
     const job: Job = {
-      status: { platform, id: crypto.randomUUID(), originTabId: tabId, captureTabId: null, conversationId: sourceId, mode: request.mode!, method: 'network', operation: request.operation === 'save' ? 'save' : 'probe', phase: 'connecting', responseCount: 0, responseBytes: 0, largestResponseBytes: 0, nodeCount: 0, message: request.operation === 'save' ? '正在连接接口采集…' : '连接验证模式，本次不保存对话', updatedAt: Date.now() },
+      status: { platform, id: crypto.randomUUID(), originTabId: tabId, captureTabId: null, conversationId: sourceId, mode: request.mode!, method: 'network', ...(request.transport === 'hook' ? { transport: 'hook' as const } : {}), operation: request.operation === 'save' ? 'save' : 'probe', phase: 'connecting', responseCount: 0, responseBytes: 0, largestResponseBytes: 0, nodeCount: 0, message: request.operation === 'save' ? '正在连接接口采集…' : '连接验证模式，本次不保存对话', updatedAt: Date.now() },
       accountId, accountContext: state.accountContext,
       sourceToken: state.documentToken, branchRevision: state.branchRevision, url, ownsTab: false, navigationCount: 0, allowedNavigation: false, rebound: false,
       ...(source ? { source, sourceRendered } : {}), allowFiles: request.allowFiles, saveImages: request.saveImages,
@@ -544,6 +589,11 @@ export async function handleNetworkCapture(request: NetworkCaptureRequest, sende
   }
   if (request.action === 'status') return { ...result(job), drive: job.status.operation === 'save' && job.status.mode === 'conversation' && job.rebound && job.status.phase !== 'awaiting-confirmation' }
   if (job.status.originTabId !== tabId || request.jobId !== job.status.id) throw new Error('验证任务不属于当前页面')
+  if (request.action === 'hook-seal') {
+    if (isPanel || !(job.session instanceof NetworkHookSession) || !job.rebound || job.finishing) throw new Error('临时监听任务已失效')
+    await job.session.seal()
+    return result(job)
+  }
   if (request.action === 'confirm') {
     if (!isPanel) throw new Error('请在发起页的插件面板确认保存')
     await job.preparingReview

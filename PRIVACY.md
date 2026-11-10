@@ -1,6 +1,6 @@
 # AI Chat Memory — 隐私政策 / Privacy Policy
 
-最近更新 / Last updated: 2026-10-28
+最近更新 / Last updated: 2026-11-04
 
 [中文](#中文) | [English](#english)
 
@@ -30,7 +30,7 @@
 
 ChatGPT 和 Gemini 的手动完整 DOM 采集可以滚动当前对话以读取虚拟列表。页面切换、身份不符或完整性无法核对时，不把结果当作完整保存。
 
-明确启动 ChatGPT 或 Gemini 接口采集后，扩展通过 debugger 读取精确目标自然返回的响应。当前页模式会在最后检查草稿、附件、编辑和生成状态后受控刷新一次。扩展不调用或重放私有对话接口，不提取认证头、Cookie 值或令牌，也不持久化完整原始响应。
+ChatGPT 和 Gemini 本对话接口默认在你点击采集后，才向绑定文档临时注入 fetch/XHR 包装，仅观察当前对话自然返回的历史响应（ChatGPT GET、Gemini 历史 RPC POST 响应，不读取请求体），不刷新。保存依据完整滚动核对的页面正文，Hook 数据不获得已验证接口来源，也不保留未渲染的异常候选；没有新响应时会说明按页面保存。Gemini 还核对连续问答、代码及开始和结束时的页面窗口；空文字提问必须有同轮已渲染图片，复制图片仍受附件权限控制。保存前撤销包装并排空已接收响应，取消、文档或分支变化、失败和后台重启会清理，另有超时和页面离开清理。普通打开页面不会注入。明确选择“刷新补采”或分享页接口时，扩展继续通过 debugger 读取精确目标自然返回的响应；当前页 debugger 模式会在最后检查草稿、附件、编辑和生成状态后受控刷新一次。两种方式均不调用或重放私有对话接口，不提取认证头、Cookie 值或令牌，也不持久化完整原始响应。
 
 原始响应和未确认候选仅在任务处理所需的内存中临时保留，不进入任务状态存储。普通保存须先通过身份和完整性校验；异常候选只有在来源身份仍安全绑定且你在发起侧边栏明确确认后，才以规范化文本保存并标记待补全，不替换已有匹配正文，也不复制新附件。取消、身份失效或后台重启会丢弃未确认候选。
 
@@ -58,7 +58,7 @@ Codex 仅作为本项目开发辅助工具，不是扩展运行时服务。扩�
 
 ### 权限及附件选择
 
-支持站点的内容脚本用于当前对话读取及浮动面板。debugger 权限仅用于你明确启动的 ChatGPT 或 Gemini 接口采集或读取验证；其他普通自动更新不使用该权限。文件系统访问只针对你通过系统选择器明确授权的目录。
+支持站点的内容脚本用于当前对话读取及浮动面板。scripting 权限及 ChatGPT、Gemini 站点访问仅用于手动启动任务后在绑定文档注入、撤销临时目标响应监听；不会在普通页面加载时安装 Hook。debugger 权限用于你明确选择的刷新补采、分享页接口或 debugger 读取验证；普通自动更新不使用这些采集权限。文件系统访问只针对你通过系统选择器明确授权的目录。
 
 图片保存默认开启，可按对话覆盖；普通文件需按对话授权。单个附件上限可选 1、2、5 或 10 MB，硬上限为 10 MB；每条对话附件解码后总量上限为 30 MB。权限关闭、读取失败或超过限制时，只保留适用的名称、状态等元数据。
 
@@ -126,7 +126,7 @@ Automatic saving is on by default, with first-time collection restricted by defa
 
 Manual complete DOM capture in ChatGPT and Gemini may scroll the current conversation to read virtualized windows. Navigation, identity mismatches, or unverified completeness are not reported as a complete save.
 
-Explicit ChatGPT or Gemini network capture uses the debugger to read responses naturally returned for the exact target. Current-page mode performs one controlled refresh after a final draft, attachment, editing, and generation check. It does not call or replay private conversation APIs, extract authentication headers, cookie values, or tokens, or persist full raw responses.
+ChatGPT and Gemini current-page network capture default to temporarily injecting fetch/XHR wrappers into the bound document only after you start capture. They observe natural history responses for that conversation without refreshing (ChatGPT GETs or Gemini history RPC POST responses, without reading request bodies). Saved text comes from a complete rendered-page sweep; Hook data receives no verified-network provenance and cannot supply unrendered exceptional candidates. Results disclose when no fresh response arrived. Gemini also checks dense paired history, code and startup/final rendered windows; empty-text prompts require a rendered image in the same turn, and copying images still requires attachment permission. Wrappers are removed and accepted packets drained before saving; cancellation, document/branch changes, failure and restart clean up, with additional expiry and page-exit cleanup. Merely opening a page installs no Hook. Explicit refresh capture and share-page network capture continue using the debugger for natural exact-target responses; current-page debugger mode performs one controlled refresh after a final draft, attachment, editing and generation check. Neither transport calls or replays private conversation APIs, extracts authentication headers, cookie values or tokens, or persists full raw responses.
 
 Raw responses and unconfirmed candidates are held transiently in memory for task processing, not in persisted task status. Ordinary saves require identity and completeness checks. An exceptional candidate is retained as normalized text only while safely identity-bound and after confirmation in the originating sidebar. It remains marked pending completion, does not replace existing matching text, and copies no new attachments. Cancellation, invalid identity, or a background restart discards unconfirmed candidates.
 
@@ -154,7 +154,7 @@ Codex is a development aid for this project, not a runtime service. The extensio
 
 ### Permissions and attachment choices
 
-Content scripts on supported sites read the current conversation and display the floating panel. The debugger permission is used only for ChatGPT or Gemini network capture or reading probes that you explicitly start, not ordinary automatic updates. File-system access is limited to the directory you explicitly authorize through the system picker.
+Content scripts on supported sites read the current conversation and display the floating panel. The scripting permission and ChatGPT/Gemini site access inject and remove temporary target-response observation in a bound document only after manual task startup; ordinary page loading installs no Hook. The debugger permission serves explicitly selected refresh capture, share-page network capture or debugger reading probes. Ordinary automatic updates use neither capture permission. File-system access is limited to the directory you explicitly authorize through the system picker.
 
 Image saving is on by default with per-conversation overrides; ordinary files require per-conversation permission. The per-attachment limit is 1, 2, 5, or 10 MB with a 10 MB hard ceiling. Decoded attachments total at most 30 MB per conversation. Disabled permission, read failures, or limits leave applicable metadata such as names and status.
 

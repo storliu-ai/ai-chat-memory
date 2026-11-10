@@ -314,11 +314,12 @@ assert.equal(completedActivity.instance.getVerifiedEmptySourceOrders().length, 0
 
 // Exercise the real DOM adapter and collector together, including reverse
 // flex scrolling, sticky endpoint rows, missing answers and order changes.
-async function scan({ reverse = false, missing = false, renumber = false, pending = false, thoughtOnly = false, thoughtIndex = 0 } = {}) {
+async function scan({ reverse = false, missing = false, renumber = false, pending = false, thoughtOnly = false, thoughtIndex = 0, smooth = false } = {}) {
   const env = harness('<html><body><div id="scroller"><main><div data-thread-find-target="conversation"></div></main></div></body></html>', shareUrl, thoughtOnly ? { now: 0 } : null)
   const root = env.document.getElementById('scroller')
   const content = env.document.querySelector('[data-thread-find-target]')
   let position = 1_500
+  let instantMoves = 0, fallbackMoves = 0
   const render = () => {
     const first = Math.floor(position / 300)
     const indexes = [...new Set([0, 7, first, Math.min(7, first + 1), Math.min(7, first + 2)])].sort((a, b) => a - b)
@@ -326,7 +327,7 @@ async function scan({ reverse = false, missing = false, renumber = false, pendin
     for (const row of content.querySelectorAll('[data-turn-key]')) {
       const index = Number(row.getAttribute('data-turn-key').split('-').at(-1))
       row.getBoundingClientRect = () => ({ top: index * 300 - position, bottom: (index + 1) * 300 - position, height: 300 })
-      row.scrollIntoView = () => { position = Math.max(0, Math.min(2_100, index * 300)); render() }
+      row.scrollIntoView = () => { fallbackMoves++; position = Math.max(0, Math.min(2_100, index * 300)); render() }
       for (const unit of row.querySelectorAll('[data-chatgpt-search-unit-key], [data-content-search-unit-key]')) {
         unit.scrollIntoView = row.scrollIntoView
       }
@@ -344,14 +345,26 @@ async function scan({ reverse = false, missing = false, renumber = false, pendin
   }
   Object.defineProperty(root, 'scrollTop', {
     get: () => reverse ? position - 2_100 : position,
-    set: (value) => { position = Math.max(0, Math.min(2_100, reverse ? value + 2_100 : value)); render() },
+    set: (value) => { if (!smooth) { position = Math.max(0, Math.min(2_100, reverse ? value + 2_100 : value)); render() } },
   })
+  if (smooth) root.scrollTo = ({top,behavior}) => {
+    assert.equal(behavior,'instant','Capture must bypass CSS smooth-scroll animation')
+    instantMoves++;position=Math.max(0,Math.min(2_100,reverse?top+2_100:top));render()
+  }
   Object.defineProperty(content, 'scrollTop', { get: () => 0, set() {} })
   env.window.getComputedStyle = (element) => ({ overflowY: element === root ? 'auto' : 'visible', flexDirection: reverse && element === root ? 'column-reverse' : 'column' })
   render()
   const instance = new (env.load('src/adapters/chatgpt/chatgpt-share-adapter.ts').ChatGPTShareAdapter)()
   const result = await instance.collectShareConversation(async () => {}, () => {})
-  return { result, position }
+  return { result, position, instantMoves, fallbackMoves }
+}
+for (const reverse of [false,true]) {
+  const {result,position,instantMoves,fallbackMoves}=await scan({reverse,smooth:true})
+  assert.equal(result.captureComplete,true)
+  assert.equal(result.messages.length,16)
+  assert.equal(position,0)
+  assert.ok(instantMoves>2)
+  assert.equal(fallbackMoves,0,'Stable instant boundaries should not need row-jump recovery')
 }
 for (const reverse of [false, true]) {
   const { result, position } = await scan({ reverse })

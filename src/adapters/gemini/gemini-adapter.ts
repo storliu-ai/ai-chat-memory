@@ -236,7 +236,7 @@ export class GeminiAdapter extends BaseAdapter {
     // question that belongs to the turn.
     const rootEntries = this.readMessageEntriesFromRoot(container)
     if (rootEntries.length > 0) {
-      return rootEntries
+      return this.fillRenderedImagePairOrders(rootEntries)
     }
 
     const turns = this.getTopLevelElements(
@@ -247,11 +247,30 @@ export class GeminiAdapter extends BaseAdapter {
         this.readMessageEntriesFromRoot(turn),
       )
       if (turnEntries.length > 0) {
-        return turnEntries
+        return this.fillRenderedImagePairOrders(turnEntries)
       }
     }
 
-    return this.readMessageEntriesFromRoot(container)
+    return this.fillRenderedImagePairOrders(this.readMessageEntriesFromRoot(container))
+  }
+
+  /** Image-only prompts can omit user-query-content-N entirely. Fill only the
+   * local order of an intact rendered image pair when every exposed neighbor
+   * agrees with one dense sequence. These are never native message IDs. */
+  private fillRenderedImagePairOrders(entries: RenderedMessageEntry[]): RenderedMessageEntry[] {
+    if (!entries.length || entries.length % 2 || entries.some((entry, index) => entry.message.role !== (index % 2 ? 'assistant' : 'user'))) return entries
+    const known = entries.findIndex(entry => entry.message.sourceOrder !== undefined)
+    if (known < 0) return entries
+    const start = entries[known].message.sourceOrder! - known
+    if (start < 0 || entries.some((entry, index) => entry.message.sourceOrder !== undefined && entry.message.sourceOrder !== start + index)) return entries
+    return entries.map((entry, index) => {
+      if (entry.message.sourceOrder !== undefined) return entry
+      const userIndex = index - index % 2, user = entries[userIndex], answer = entries[userIndex + 1]
+      const turn = user.root.closest(GEMINI_SELECTORS.CONVERSATION_TURN.join(','))
+      if (user.message.content.trim() || !turn || answer.root.closest(GEMINI_SELECTORS.CONVERSATION_TURN.join(',')) !== turn ||
+        !user.root.querySelector('img[data-test-id="uploaded-img"]')) return entry
+      return { ...entry, message: { ...entry.message, sourceOrder: start + index } }
+    })
   }
 
   private getTopLevelElements(elements: Element[]): Element[] {

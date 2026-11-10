@@ -62,7 +62,10 @@ before publishing; no public repository URL is required to obtain that snapshot.
 Each supported AI chat page is outside the extension's trusted data boundary. The content
 script must therefore be passive, read-only, and fail closed:
 
-- Run in Chrome's default isolated world; never inject into the main world.
+- Keep observation and UI in Chrome's isolated world. An explicitly started
+  ChatGPT or Gemini current-conversation Hook task may temporarily inject its packaged
+  platform hook into MAIN for its exact native document and conversation only.
+  No page-entry or automatic Hook installation is permitted.
 - Read only the current URL and DOM rendered in the currently open page. A
   user-triggered ChatGPT or Gemini manual save—or the first local save caused by
   that user's trusted native pin click—may advance the conversation's own scroll
@@ -74,16 +77,20 @@ script must therefore be passive, read-only, and fail closed:
   capture task described below. No remote conversation enumeration is allowed.
 - Never enumerate or call conversation APIs. Explicit ChatGPT or Gemini network-capture
   jobs may read only naturally returned exact-target responses using the restricted
-  background debugger transport described below; no request replay or private API
+  background debugger transport described below, or the explicit current-page
+  ChatGPT/Gemini Hook transport described below; no request replay or private API
   calls are allowed. The other permitted network path is
   the attachment reader: after the text-save gate succeeds, it may `fetch` a URL
   already rendered inside the current conversation to create a local image or an
   explicitly authorized file copy. Reads time out after eight seconds, stream
   through byte limits, never persist the source URL, and degrade to metadata only.
-  `XMLHttpRequest`, `WebSocket`, `EventSource`, and `sendBeacon` remain forbidden.
+  Creating `XMLHttpRequest`, `WebSocket`, `EventSource`, or `sendBeacon` requests
+  remains forbidden. The Hook adapter may wrap existing fetch/XHR calls only.
 - Never read cookies, authorization/session tokens, `localStorage`, or
   `sessionStorage` credentials.
-- Never patch page APIs, navigation APIs, or JavaScript globals.
+- Never patch navigation APIs or unrelated globals. The sole page API exception
+  is the explicit temporary fetch/XHR wrapper, restored only if still owned by
+  that task so later page changes are preserved.
 - Never click, type, or expand host-site menus. Navigation is permitted to
   the manually supplied URL in the extension-owned share capture tab, plus one
   controlled current-page reload for explicit network capture after its final
@@ -231,7 +238,7 @@ UTF-8 decoding. The adapter still requires complete length-framed JSON;
 arbitrary loading failures cannot authorize saving. Unsupported Chrome stream
 commands fail closed and suggest upgrading or choosing DOM capture.
 
-History proof requires one exact native conversation ID, unambiguous selected
+Debugger history proof requires one exact native conversation ID, unambiguous selected
 candidates, matching selected-parent links, a unique root, one connected branch
 and an observed terminal cursor (or a complete share snapshot bound to its route
 ID). A share's final pair must uniquely match the original rendered page;
@@ -257,6 +264,51 @@ four choices: current DOM, share DOM, current network, share network. Preference
 Gemini-specific keys; existing ChatGPT keys/defaults remain compatible.
 
 ### ChatGPT network capture and saving
+
+Current-page interface capture defaults in the controller to an on-demand Hook;
+the explicit refresh checkbox selects the existing debugger transport. Both platforms'
+share-page network modes continue using the debugger. Legacy requests and
+persisted tasks without a transport retain debugger semantics.
+
+`background/network-hook-session.ts` owns `chrome.scripting` access. It obtains
+the native main-document ID, binds the existing isolated task token/branch, starts
+an exact-document bridge, then injects the self-contained platform adapter function.
+ChatGPT matches current-conversation history GETs. Gemini matches only the history
+RPC POST endpoint, never inspecting its request body or headers; strict framed
+responses must name the exact native conversation. The original fetch promise and
+response remain with the site; bounded clones are decoded and sent in sequenced
+32,768-character chunks. Four concurrent target reads, 64 MiB per response,
+128 MiB total and five-minute expiry bound the task. No request is initiated.
+
+Before a Hook save, sealing restores wrappers once native target reads finish,
+then waits for all already-posted packets to reach the background. This prevents
+late response delivery from racing persistence. Cancellation, route/document or
+branch invalidation, failures and restart remove exact-task wrappers and listeners;
+the page also has expiry, route and pagehide cleanup. Later site-installed wrappers
+are not overwritten, and retained references to a stopped wrapper are inert.
+
+Hook packets are untrusted page data, including their sequence numbers and task
+labels; these are lifecycle controls, not browser-authenticated provenance.
+Existing network parsers can reject malformed or conflicting auxiliary evidence,
+but only the complete DOM collector supplies persisted text and message times.
+Hook saves use `saveConversation` with independent page/account authorization and
+`captureSnapshotComplete`; they never use `saveVerifiedNetworkConversation`, add
+`contentSource: network`, or retain unrendered exceptional candidates. A complete
+DOM result may be saved when no fresh response arrives, explicitly disclosed in
+the final status. Missing DOM coverage remains an error; no automatic refresh is
+performed. Attachments retain their existing rendered-candidate and permission gate.
+
+Gemini Hook uses dense rendered order starting at the native beginning, alternating
+paired user/assistant slots and one display/code proof per answer. Both startup and
+latest windows must match that same exact-document sweep. Image-only prompts need
+a rendered image candidate at the user slot; candidate names are retained only as
+attachment metadata, and copying still occurs after text/permission checks. Rendered
+code becomes lossless Markdown. Page-local indexes never become synthetic native IDs.
+Attachment joins require unique text/context, including the paired answer for blank
+questions; ambiguous existing attachments fail closed. Cached history can produce no
+new response; this saves only independently complete rendered data and says so. Gemini
+debugger saves retain their full native-parent/selected-candidate/display proof and
+do not gain the Hook exception for empty questions.
 
 `chatgptCaptureMode` (`conversation` / `share`) and the new `chatgptSaveMethod`
 (`dom` / `network`) are independent Manager defaults. Per-conversation overrides
@@ -287,7 +339,7 @@ After the controlled reload, owner verification targets the rebound native
 document ID as well as its isolated-world token.
 
 `network-debug-session.ts` is the sole debugger API owner. The manifest requests
-only `debugger` in addition to existing image hosts and uses Chrome 118 as the
+`debugger` and `scripting`, with ChatGPT/Gemini injection and existing resource/share hosts, and uses Chrome 118 as the
 candidate minimum. The command allowlist is `Page.enable`, `Page.getFrameTree`,
 `Network.enable`, `Network.getResponseBody`, `Network.streamResourceContent`. No runtime-supplied commands, JS
 execution, child sessions, request replay or authentication events are permitted.

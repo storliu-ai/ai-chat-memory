@@ -143,7 +143,7 @@ update it manually on ChatGPT before using it to complete a record.
 Gemini offers four sidebar choices: current-page DOM, share-page DOM, current-page network, and share-page network.
 Share network capture accepts a manually pasted Google short link or full share URL. Short links
 are expanded only when starting a task, without login credentials. Share-page DOM uses no debugger and does not refresh the source. It verifies scroll boundaries, consecutive question/answer slots and unique source text anchors, preserving existing text, attachments and originating account.
-Gemini history must pass native parent/selected-answer checks, the oldest-history boundary, and
+Gemini debugger history (explicit refresh or share network capture) must pass native parent/selected-answer checks, the oldest-history boundary, and
 rendered prose/code comparisons. Unknown display components stop saving. Hidden render comments
 and suggestion-button action parameters are omitted, and private response fields never supply
 message times. Failed Gemini verification preserves existing records; retry or use current-page DOM.
@@ -154,9 +154,24 @@ if it cannot, update the whole-conversation share and retry.
 Network capture requires explicit selection and startup; ordinary automatic updates always use the DOM.
 It reads responses naturally returned by the exact target page and does not call or replay private conversation APIs.
 
-Current-page network capture performs one controlled refresh after checking for unsent drafts,
-selected or uploading attachments, editing, and generation. Finish editing and generation first.
-Opening DevTools or another debugger can interrupt capture.
+ChatGPT and Gemini current-page network capture default to no refresh. Only after you start
+capture does it temporarily wrap fetch/XHR in the bound conversation, reading
+natural history responses for that conversation alone (ChatGPT GETs or Gemini history
+RPC POST responses, without reading request bodies). Text is saved from a
+complete rendered-page sweep without verified-network provenance; the final status
+discloses when no fresh response arrived. Wrappers are removed before saving and
+on cancellation, conversation/branch changes, failure or background restart. Merely
+opening a page installs no Hook. Earlier completed responses cannot be recovered,
+and calls using previously cached native functions may escape observation.
+
+Gemini checks dense paired history, code and both the startup and final rendered windows.
+Image-only prompts require a rendered image in the same turn and retain their empty user
+text; image copying still requires attachment permission. Page-local order is never
+presented as a native message ID.
+
+Select “刷新补采” to reload for capture. That option performs one controlled refresh after checking drafts, pending attachments,
+editing, and generation. Finish editing and generation first. Opening DevTools or
+another debugger can interrupt debugger-based capture.
 
 Messages are saved as verified only after message identity, pagination or branch evidence,
 and rendered anchors pass checks. If an interrupted ChatGPT task offers a safely identity-bound candidate,
@@ -218,6 +233,7 @@ Gemini may also use a displayed email address. These remain local: redact them i
 | --- | --- |
 | Content scripts on the three supported websites | Read the current rendered conversation and display the launcher/sidebar |
 | `debugger` | Read naturally returned responses bound to an explicitly started ChatGPT or Gemini network capture or probe |
+| `scripting` and ChatGPT / Gemini site access | Temporarily inject and remove target-response observation in the bound document only after manual current-page network startup |
 | Google / OpenAI image hosts | Read bounded rendered image resources to create local copies |
 | Gemini public-share hosts | Expand only a manually supplied short share link, without login credentials |
 | A directory manually chosen through the system picker | Optional local mirrors between browser environments |

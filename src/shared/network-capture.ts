@@ -3,6 +3,19 @@ import type { ConversationAttachment, ExtractedConversation } from './models'
 
 export type ChatGPTSaveMethod = 'dom' | 'network'
 export type NetworkCapturePlatform = 'chatgpt' | 'gemini'
+export type NetworkCaptureTransport = 'hook' | 'debugger'
+export const NETWORK_HOOK_BRIDGE = 'AI_CHAT_MEMORY_NETWORK_HOOK_BRIDGE'
+export const NETWORK_HOOK_PACKET = 'AI_CHAT_MEMORY_NETWORK_HOOK_PACKET'
+/** Page-originated, untrusted transient data. Never persisted or treated as CDP evidence. */
+export interface NetworkHookPacket {
+  jobId: string
+  sequence: number
+  kind: 'begin' | 'chunk' | 'end' | 'error'
+  requestId?: number
+  url?: string
+  text?: string
+  bytes?: number
+}
 export type CaptureEndpoint = 'initial' | 'messages' | 'share'
 export interface CaptureEndpointTarget {
   mode: ChatGPTCaptureMode
@@ -44,6 +57,7 @@ export interface NetworkCaptureStatus {
   captureTabId: number | null
   mode: ChatGPTCaptureMode
   method: 'network'
+  transport?: NetworkCaptureTransport
   phase: 'connecting' | 'loading' | 'reading' | 'needs-foreground' | 'awaiting-confirmation' | 'saving' | 'attachments' | 'stopping' | 'verified' | 'complete' | 'partial' | 'failed' | 'cancelled'
   operation?: 'probe' | 'save'
   messageCount?: number
@@ -69,6 +83,7 @@ export interface NetworkCaptureResponse {
   ownedPage?: boolean
   canControl?: boolean
   networkComplete?: boolean
+  hookSealed?: boolean
   drive?: boolean
   needsAttachmentScan?: boolean
   attachmentPlan?: Array<{ localIndex: number; networkIndex: number; sourceMessageId: string; sourceTurnId?: string }>
@@ -91,7 +106,9 @@ export interface NetworkCaptureRequest {
   platform?: NetworkCapturePlatform
   type: 'NETWORK_CAPTURE'
   contentScriptBuildId: string
-  action: 'start' | 'status' | 'pause' | 'claim' | 'finish' | 'cancel' | 'open' | 'return' | 'invalidate' | 'progress' | 'commit' | 'confirm' | 'attachments' | 'error'
+  action: 'start' | 'status' | 'pause' | 'claim' | 'finish' | 'cancel' | 'open' | 'return' | 'invalidate' | 'progress' | 'commit' | 'confirm' | 'attachments' | 'error' | 'hook-packet' | 'hook-seal'
+  transport?: NetworkCaptureTransport
+  hookPacket?: NetworkHookPacket
   conversationId?: string
   jobId?: string
   mode?: ChatGPTCaptureMode
