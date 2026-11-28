@@ -28,6 +28,7 @@ const remote = { id: 'remote', label: 'Remote' }
 const hidden = { id: 'hidden', label: 'Hidden' }
 let visible = []
 let reads = 0
+let directoryState = 'granted'
 const shared = [
   { environment: remote, accounts: [account('same', 'Remote name'), account('remote-only', 'Only remote'), account('unused', 'No conversations', 'gemini')], conversations: [conversation('collision', 'same', 20), conversation('remote-chat', 'remote-only')] },
   { environment: hidden, accounts: [account('hidden-only', 'Hidden name')], conversations: [conversation('hidden-chat', 'hidden-only')] },
@@ -38,7 +39,7 @@ const library = load('src/services/library-service.ts', {
   '../db/environment': { getLocalEnvironment: async () => local },
   '../shared/attachments': { stripConversationAttachmentData: (value) => value },
   './shared-directory-service': {
-    getSharedDirectoryStatus: async () => ({ currentEnvironment: local, otherEnvironments: [remote, hidden], visibleEnvironmentIds: visible }),
+    getSharedDirectoryStatus: async () => ({ state: directoryState, currentEnvironment: local, otherEnvironments: [remote, hidden], visibleEnvironmentIds: visible }),
     readVisibleSharedEnvironments: async () => { reads += 1; return shared.filter((item) => visible.includes(item.environment.id)) },
   },
 })
@@ -46,6 +47,12 @@ const first = await library.getLibraryView()
 assert.equal(reads, 0, 'Local-only display must not read shared accounts')
 assert.deepEqual(first.filterAccounts.map((item) => item.label), ['Local name'])
 visible = ['remote']
+directoryState = 'unavailable'
+const fallback = await library.getLibraryView()
+assert.deepEqual(fallback.page.items.map(({ id }) => id), ['collision'])
+assert.deepEqual(fallback.directory.visibleEnvironmentIds, ['remote'])
+assert.equal(reads, 0, 'An unavailable share must not block the local library with another permission query')
+directoryState = 'granted'
 const all = await library.getLibraryView()
 assert.equal(all.page.total, 2)
 assert.equal(all.page.items.find((item) => item.id === 'collision').sourceIsLocal, true, 'Combined view retains local preference')

@@ -96,7 +96,7 @@ export async function getLibraryView(
       getAllAccounts(),
       getSharedDirectoryStatus(),
     ])
-  const sharedEnvironments = directory.visibleEnvironmentIds.length > 0
+  const sharedEnvironments = directory.state !== 'unavailable' && directory.visibleEnvironmentIds.length > 0
     ? await readVisibleSharedEnvironments()
     : []
 

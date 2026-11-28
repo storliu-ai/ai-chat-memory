@@ -41,19 +41,19 @@ export async function migrateImportantOnlyFilePermissions(): Promise<FilePermiss
       'readwrite',
     )
     const settingsStore = transaction.objectStore(STORE_NAME.SETTINGS)
-    const conversationStore = transaction.objectStore(STORE_NAME.CONVERSATIONS)
-    const settingsRequest = settingsStore.get(APP_SETTINGS_KEY)
-    const conversationsRequest = conversationStore.getAll()
-    const [settings, conversations] = await Promise.all([
-      requestToPromise<LegacyFilePermissionSettings | undefined>(settingsRequest),
-      requestToPromise<Conversation[]>(conversationsRequest),
-    ])
+    const completion = transactionToPromise(transaction)
+    void completion.catch(() => undefined)
+    const settings = await requestToPromise<LegacyFilePermissionSettings | undefined>(
+      settingsStore.get(APP_SETTINGS_KEY),
+    )
 
     if (settings?.fileSavePolicy !== 'important-only') {
-      await transactionToPromise(transaction)
+      await completion
       return { changed: false, grantedPermissions: 0 }
     }
 
+    const conversationStore = transaction.objectStore(STORE_NAME.CONVERSATIONS)
+    const conversations = await requestToPromise<Conversation[]>(conversationStore.getAll())
     const conversationsToUpdate = conversations.filter(
       needsLegacyImportantFilePermission,
     )
@@ -69,7 +69,7 @@ export async function migrateImportantOnlyFilePermissions(): Promise<FilePermiss
           fileAttachmentPermission: true,
         }))),
     ]
-    await Promise.all([...writes, transactionToPromise(transaction)])
+    await Promise.all([...writes, completion])
     return {
       changed: true,
       grantedPermissions: conversationsToUpdate.length,

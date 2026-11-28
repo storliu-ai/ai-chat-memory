@@ -1128,6 +1128,16 @@ The service worker validates unknown messages, catches synchronous and
 asynchronous errors, implements every declared handler, and never relies on an
 in-memory cache for correctness.
 
+The packaged build-readiness check can answer while data initialization is in
+progress. Data requests still await initialization, which reads the conversation
+store for the legacy attachment-permission migration only when the stored policy
+requires it. The Manager offers a retry if its library and settings reads remain
+pending for 15 seconds.
+Permission queries on restored shared-directory handles time out after two
+seconds. The library can then show local data with the shared directory marked
+unavailable. The handle and saved environment selections remain available for
+future checks, and a timed-out query never authorizes shared file operations.
+
 ## Vite Build Architecture
 
 The extension is produced by three sequential builds coordinated by

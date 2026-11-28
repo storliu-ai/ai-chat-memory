@@ -240,10 +240,15 @@ assert.ok(!tables.conversationExclusions.has(unrelatedId), 'Unpinned deletion ke
 tables.conversations.set(unrelatedId, { id: unrelatedId, platform: 'gemini', attachments: ['preserved'] })
 
 let sourceEnvironment = { ...metadata(otherId), id: otherId }
+let localArchiveReads = 0
 const consumerDependencies = {
   '../db/accounts': { getAllAccounts: async () => [{ id: 'account', label: 'Preserved account' }] },
   '../db/conversations': {
-    getAllConversations: async () => [...tables.conversations.values()],
+    countConversations: async () => tables.conversations.size,
+    getAllConversations: async () => {
+      localArchiveReads += 1
+      return [...tables.conversations.values()]
+    },
     getConversation: async (id) => tables.conversations.get(id) ?? null,
   },
   '../db/conversation-exclusions': deletionDb,
@@ -266,6 +271,17 @@ const consumerDependencies = {
   },
 }
 let consumer = load('src/services/shared-directory-service.ts', consumerDependencies)
+let grantLate
+root.permission = new Promise((resolve) => { grantLate = resolve })
+const [unavailable, timedOutDeletions] = await Promise.all([
+  consumer.getSharedDirectoryStatus(),
+  consumer.applyPendingSharedDeletions(),
+])
+assert.equal(unavailable.state, 'unavailable', 'A stalled permission query must return')
+assert.deepEqual(timedOutDeletions, [])
+grantLate('granted')
+assert.equal(deletions.files.size, requestCount, 'A timed-out check cannot authorize a delayed deletion')
+assert.ok(tables.conversations.has(targetId))
 root.permission = 'prompt'
 await consumer.applyPendingSharedDeletions()
 assert.ok(tables.conversations.has(targetId))
@@ -279,6 +295,10 @@ assert.ok(!files.files.has(`${targetId}.json`))
 assert.deepEqual(tables.conversations.get(unrelatedId).attachments, ['preserved'])
 await consumer.mirrorLocalConversation(pinned)
 assert.ok(!files.files.has(`${targetId}.json`), 'A queued pre-deletion mirror cannot resurrect the record')
+await consumer.mirrorLocalConversation(tables.conversations.get(unrelatedId))
+assert.ok(files.files.has(`${unrelatedId}.json`))
+assert.equal(sourceEnvironment.conversationCount, tables.conversations.size)
+assert.equal(localArchiveReads, 0, 'Deletion and incremental mirroring only need the local conversation count')
 
 // Simulate source termination after the DB commit but before request removal.
 tables.conversations.set(targetId, pinned)

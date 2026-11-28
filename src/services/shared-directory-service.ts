@@ -1,5 +1,5 @@
 import { getAllAccounts } from '../db/accounts'
-import { getAllConversations, getConversation } from '../db/conversations'
+import { countConversations, getAllConversations, getConversation } from '../db/conversations'
 import { deleteConversationWithExclusionPolicy } from '../db/conversation-exclusions'
 import {
   clearSharedDirectoryHandle,
@@ -43,6 +43,7 @@ const MAX_ACCOUNTS_BYTES = 5 * 1024 * 1024
 const MAX_CONVERSATION_BYTES = 50 * 1024 * 1024
 const CONVERSATION_FILE_PATTERN = /^([a-f0-9]{64})\.json$/i
 const SHARED_READ_CACHE_MS = 2_000
+const SHARED_DIRECTORY_PERMISSION_TIMEOUT_MS = 2_000
 
 interface StoredEnvironmentMetadata {
   schemaVersion: 1
@@ -115,10 +116,20 @@ async function queryDirectoryPermission(
   if (typeof handle.queryPermission !== 'function') {
     return 'unavailable'
   }
+  let timeout: ReturnType<typeof setTimeout> | undefined
   try {
-    return await handle.queryPermission({ mode })
+    // A restored handle can leave the browser's permission query pending.
+    // Treat it as unavailable so local operations can leave the file queue.
+    return await Promise.race([
+      handle.queryPermission({ mode }),
+      new Promise<'unavailable'>((resolve) => {
+        timeout = setTimeout(() => resolve('unavailable'), SHARED_DIRECTORY_PERMISSION_TIMEOUT_MS)
+      }),
+    ])
   } catch {
     return 'unavailable'
+  } finally {
+    clearTimeout(timeout)
   }
 }
 
@@ -421,9 +432,8 @@ export function mirrorLocalConversation(conversation: Conversation): Promise<voi
       `${conversation.id}.json`,
       current,
     )
-    const conversations = await getAllConversations()
     const nextEnvironment = await updateLocalEnvironment({
-      conversationCount: conversations.length,
+      conversationCount: await countConversations(),
     })
     await writeLocalMetadata(root, nextEnvironment)
   })
@@ -478,9 +488,8 @@ export function removeMirroredConversation(conversationId: string): Promise<void
         }
       }
     }
-    const conversations = await getAllConversations()
     const nextEnvironment = await updateLocalEnvironment({
-      conversationCount: conversations.length,
+      conversationCount: await countConversations(),
     })
     await writeLocalMetadata(root, nextEnvironment)
   })
@@ -676,7 +685,7 @@ async function applyPendingSharedDeletionsUnlocked(
       // succeed. Failed removal is retried using the durable IndexedDB receipt.
       await removeSharedFiles(directory, matchingFiles.get(request.conversationId) ?? [])
       const current = await updateLocalEnvironment({
-        conversationCount: (await getAllConversations()).length,
+        conversationCount: await countConversations(),
       })
       await writeLocalMetadata(root, current)
       try {

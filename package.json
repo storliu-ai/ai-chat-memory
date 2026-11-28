@@ -1,7 +1,7 @@
 {
   "name": "ai-chat-memory",
   "private": true,
-  "version": "0.5.82",
+  "version": "0.5.84",
   "license": "GPL-3.0-only",
   "type": "module",
   "scripts": {

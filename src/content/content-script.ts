@@ -18,7 +18,24 @@ import {
 const UPDATE_NOTICE_HOST_ID = 'ai-chat-memory-update-notice'
 const RUNTIME_HEALTH_CHECK_MS = 15_000
 
-function showRuntimeUnavailableNotice(reason: CaptureReadinessReason): void {
+type RuntimeUnavailableReason = CaptureReadinessReason | 'runtime-unavailable'
+
+const RUNTIME_NOTICE_COPY = {
+  'package-unavailable': {
+    title: 'AI Chat Memory 正在更新',
+    description: '插件文件尚未完整可用，已暂停抓取以避免误保存。请等待构建完成后刷新本页。',
+  },
+  'version-mismatch': {
+    title: 'AI Chat Memory 已更新',
+    description: '当前页面仍运行旧版内容脚本，已暂停抓取。请在方便时刷新本页。',
+  },
+  'runtime-unavailable': {
+    title: 'AI Chat Memory 暂时无法使用',
+    description: '当前页的插件运行中断。请刷新本页重试。',
+  },
+} satisfies Record<RuntimeUnavailableReason, { title: string; description: string }>
+
+function showRuntimeUnavailableNotice(reason: RuntimeUnavailableReason): void {
   if (document.getElementById(UPDATE_NOTICE_HOST_ID) !== null) {
     return
   }
@@ -85,19 +102,15 @@ function showRuntimeUnavailableNotice(reason: CaptureReadinessReason): void {
   dismiss.textContent = '×'
   dismiss.addEventListener('click', () => host.remove())
   const title = document.createElement('strong')
-  title.textContent = reason === 'package-unavailable'
-    ? 'AI Chat Memory 正在更新'
-    : 'AI Chat Memory 已更新'
+  title.textContent = RUNTIME_NOTICE_COPY[reason].title
   const copy = document.createElement('p')
-  copy.textContent = reason === 'package-unavailable'
-    ? '插件文件尚未完整可用，已暂停抓取以避免误保存。请等待构建完成后刷新本页。'
-    : '当前页面仍运行旧版内容脚本，已暂停抓取。Chrome 无法在不刷新宿主页的情况下替换它，请在方便时刷新本页。'
+  copy.textContent = RUNTIME_NOTICE_COPY[reason].description
   const actions = document.createElement('div')
   actions.className = 'actions'
   const refresh = document.createElement('button')
   refresh.className = 'refresh'
   refresh.type = 'button'
-  refresh.textContent = '刷新本页并启用新版插件'
+  refresh.textContent = '刷新本页'
   refresh.addEventListener('click', () => location.reload())
   actions.append(refresh)
   notice.append(dismiss, title, copy, actions)
@@ -124,7 +137,7 @@ async function initializeContentScript(): Promise<void> {
   let conversationObserver: ConversationObserver | null = null
   let runtimeHealthCheckTimer: number | null = null
   let runtimeHealthCheckInFlight = false
-  const stopForUnavailableRuntime = (reason: CaptureReadinessReason): void => {
+  const stopForUnavailableRuntime = (reason: RuntimeUnavailableReason): void => {
     if (runtimeHealthCheckTimer !== null) {
       window.clearInterval(runtimeHealthCheckTimer)
       runtimeHealthCheckTimer = null
@@ -170,7 +183,7 @@ async function initializeContentScript(): Promise<void> {
         stopForUnavailableRuntime(health.reason)
       }
     }).catch(() => {
-      stopForUnavailableRuntime('version-mismatch')
+      stopForUnavailableRuntime('runtime-unavailable')
     }).finally(() => {
       runtimeHealthCheckInFlight = false
     })
@@ -221,7 +234,7 @@ async function initializeContentScript(): Promise<void> {
 
 try {
   void initializeContentScript().catch((error: unknown) => {
-    showRuntimeUnavailableNotice('version-mismatch')
+    showRuntimeUnavailableNotice('runtime-unavailable')
     Logger.error('Content script initialization failed safely', error)
   })
 } catch (error: unknown) {

@@ -376,6 +376,57 @@ assert.equal(filePermissionMigration.needsLegacyImportantFilePermission({
   fileAttachmentPermission: false,
 }), false)
 
+async function runFilePermissionMigration(fileSavePolicy) {
+  let settings = { key: 'app', fileSavePolicy, saveImages: false }
+  const preserved = { id: 'synthetic', important: true, attachments: [{ name: 'fixture.txt' }] }
+  let conversation = preserved
+  let conversationReads = 0
+  let pendingRequests = 0
+  const transaction = { objectStore: (name) => stores[name] }
+  const request = (read) => {
+    const result = {}
+    pendingRequests += 1
+    setImmediate(() => {
+      pendingRequests -= 1
+      result.result = read()
+      result.onsuccess()
+      if (pendingRequests === 0) {
+        setImmediate(() => {
+          if (pendingRequests === 0) transaction.oncomplete()
+        })
+      }
+    })
+    return result
+  }
+  const stores = {
+    settings: { get: () => request(() => settings), put: (value) => request(() => { settings = value }) },
+    conversations: {
+      getAll: () => request(() => { conversationReads += 1; return [conversation] }),
+      put: (value) => request(() => { conversation = value }),
+    },
+  }
+  const database = { transaction: () => transaction, close() {} }
+  const previous = globalThis.indexedDB
+  globalThis.indexedDB = { open: () => request(() => database) }
+  try {
+    const result = await filePermissionMigration.migrateImportantOnlyFilePermissions()
+    return { result, conversationReads, settings, conversation, preserved }
+  } finally {
+    globalThis.indexedDB = previous
+  }
+}
+
+for (const policy of [undefined, 'never', 'per-conversation']) {
+  const current = await runFilePermissionMigration(policy)
+  assert.equal(current.conversationReads, 0, 'Startup must not load the archive for current settings')
+  assert.deepEqual(current.result, { changed: false, grantedPermissions: 0 })
+}
+const migrated = await runFilePermissionMigration('important-only')
+assert.equal(migrated.conversationReads, 1)
+assert.deepEqual(migrated.result, { changed: true, grantedPermissions: 1 })
+assert.deepEqual(migrated.settings, { key: 'app', fileSavePolicy: 'per-conversation', saveImages: false })
+assert.deepEqual(migrated.conversation, { ...migrated.preserved, fileAttachmentPermission: true })
+
 const serviceWorkerSource = readSource('src/background/service-worker.ts')
 const fileMigrationIndex = serviceWorkerSource.indexOf(
   'await migrateImportantOnlyFilePermissions()',
@@ -625,6 +676,10 @@ assert.match(serviceWorkerSource, /notifyConversationUpdated/)
 assert.match(serviceWorkerSource, /removeMirroredConversation/)
 assert.match(serviceWorkerSource, /readPermittedRemoteImage/)
 assert.match(serviceWorkerSource, /CHECK_CAPTURE_READINESS/)
+assert.match(
+  serviceWorkerSource,
+  /if \(message\.type === RUNTIME_MESSAGE_TYPE\.CHECK_CAPTURE_READINESS\) \{\s*return await dispatchRuntimeRequest\(message, sender\)\s*\}\s*await ensureExtensionInitialized\(\)/,
+)
 assert.ok(
   serviceWorkerSource.indexOf('getCaptureReadiness(request.contentScriptBuildId)') <
     serviceWorkerSource.indexOf('const result = await saveConversation'),
@@ -662,13 +717,13 @@ const sharedDirectorySource = readSource('src/services/shared-directory-service.
 assert.match(sharedDirectorySource, /removeEntry\(`\$\{conversationId\}\.json`\)/)
 const contentScriptSource = readSource('src/content/content-script.ts')
 assert.match(contentScriptSource, /showRuntimeUnavailableNotice/)
-assert.match(contentScriptSource, /Chrome 无法在不刷新宿主页的情况下替换它/)
+assert.match(contentScriptSource, /当前页面仍运行旧版内容脚本/)
 assert.match(contentScriptSource, /width: min\(340px/)
 assert.match(contentScriptSource, /left: 9px/)
 assert.match(contentScriptSource, /justify-content: center/)
 assert.match(contentScriptSource, /关闭提示/)
 assert.match(contentScriptSource, /host\.remove\(\)/)
-assert.match(contentScriptSource, /刷新本页并启用新版插件/)
+assert.match(contentScriptSource, /showRuntimeUnavailableNotice\('runtime-unavailable'\)/)
 assert.match(contentScriptSource, /CHECK_CAPTURE_READINESS/)
 assert.match(contentScriptSource, /RUNTIME_HEALTH_CHECK_MS/)
 assert.match(contentScriptSource, /stopForUnavailableRuntime/)

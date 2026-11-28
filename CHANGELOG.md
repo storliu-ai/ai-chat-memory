@@ -9,6 +9,18 @@ Entries start at 0.5.68 using changes and build verification from the current ma
 session. Earlier dates and complete history have not been reconstructed. Dates identify
 local changes, not public release dates.
 
+## 0.5.84 — 2026-11-27
+
+- 共享目录权限查询超时后继续读取本地对话，管理页提示共享目录暂不可用。共享操作仍须获得浏览器授权。
+- Continue loading local conversations when the shared-directory permission check times out and show its unavailable status in Manager. Shared operations still require browser authorization.
+
+## 0.5.83 — 2026-11-27
+
+- 后台启动时仅在需要迁移旧版附件权限时读取对话正文。增量同步更新数量时直接查询 IndexedDB 计数。
+- 扩展就绪检查可在数据初始化期间响应。管理页读取超时后可重试，内容脚本发生运行异常时显示对应提示。
+- Load conversation bodies during startup only for the legacy attachment-permission migration. Use IndexedDB counts for incremental mirror metadata.
+- Reply to package readiness checks during data initialization. Let Manager users retry timed-out reads and show a distinct runtime failure notice in the content script.
+
 ## 0.5.82 — 2026-11-09
 
 - Gemini 本对话接口接入按需临时 Hook，默认不刷新；分享页接口和显式刷新补采保留 debugger。

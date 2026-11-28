@@ -37,6 +37,7 @@ interface ConversationsPageProps {
 
 const EMPTY_PAGE: LibraryConversationPage = { items: [], total: 0, page: 1, pageSize: 20 }
 const EMPTY_STATS: ConversationStats = { total: 0, createdToday: 0 }
+const LIBRARY_LOAD_TIMEOUT_MS = 15_000
 
 function getUpdatedAfter(time: TimeFilter): number | undefined {
   const now = new Date()
@@ -69,6 +70,7 @@ export function ConversationsPage({
   const [stats, setStats] = useState<ConversationStats>(EMPTY_STATS)
   const [accounts, setAccounts] = useState<LibraryAccount[]>([])
   const [loading, setLoading] = useState(true)
+  const [loadError, setLoadError] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
   const [localRefresh, setLocalRefresh] = useState(0)
@@ -123,6 +125,10 @@ export function ConversationsPage({
 
   useEffect(() => {
     let active = true
+    const timeout = window.setTimeout(() => {
+      setLoading(false)
+      setLoadError('扩展后台响应超时，请重试。')
+    }, LIBRARY_LOAD_TIMEOUT_MS)
 
     void Promise.all([
       getLibraryView({ ...filters, page, pageSize: 20 }),
@@ -147,15 +153,17 @@ export function ConversationsPage({
             setPage(1)
           }
           setDisplaySettings(nextSettings)
+          setLoadError(null)
           setError(null)
         }
       })
       .catch(() => {
         if (active) {
-          setError('对话数据读取失败')
+          setLoadError('对话数据读取失败，请重试。')
         }
       })
       .finally(() => {
+        window.clearTimeout(timeout)
         if (active) {
           setLoading(false)
         }
@@ -163,6 +171,7 @@ export function ConversationsPage({
 
     return () => {
       active = false
+      window.clearTimeout(timeout)
     }
   }, [filters, page, refreshVersion, localRefresh, accountId, environmentId])
 
@@ -316,13 +325,32 @@ export function ConversationsPage({
       />
 
       {error && <div className="error-banner">{error}</div>}
+      {loadError && (
+        <div className="error-banner">
+          <span role="alert">{loadError}</span>{' '}
+          <button
+            type="button"
+            className="secondary-button"
+            onClick={() => {
+              setLoadError(null)
+              setLoading(directory === null)
+              setLocalRefresh((value) => value + 1)
+            }}
+          >
+            重试
+          </button>
+        </div>
+      )}
+      {directory?.state === 'unavailable' && (
+        <div className="error-banner" role="status">共享目录暂时不可用，当前显示本地对话。</div>
+      )}
       {notice && <div className="success-banner">{notice}</div>}
       {loading ? (
         <div className="loading-state" role="status">
           <span />
           正在读取本地对话…
         </div>
-      ) : (
+      ) : directory !== null && (
         <ConversationList
           conversations={pageData.items}
           onOpen={onOpenConversation}

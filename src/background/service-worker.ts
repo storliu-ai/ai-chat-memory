@@ -647,9 +647,12 @@ async function handleRuntimeMessage(message: unknown, sender: chrome.runtime.Mes
   }
 
   try {
+    if (message.type === RUNTIME_MESSAGE_TYPE.CHECK_CAPTURE_READINESS) {
+      return await dispatchRuntimeRequest(message, sender)
+    }
     await ensureExtensionInitialized()
     if (message.type !== RUNTIME_MESSAGE_TYPE.READ_REMOTE_IMAGE &&
-      message.type !== RUNTIME_MESSAGE_TYPE.CHECK_CAPTURE_READINESS &&
+      message.type !== RUNTIME_MESSAGE_TYPE.GET_SETTINGS &&
       !(message.type === RUNTIME_MESSAGE_TYPE.NETWORK_CAPTURE && !['start', 'commit', 'attachments', 'confirm'].includes(message.action))) {
       await receiveSharedDeletions()
     }
