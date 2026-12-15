@@ -313,6 +313,10 @@ export interface StorageUsage {
 export interface ExportData {
   version: 1
   exportedAt: number
+  environments?: Array<EnvironmentSummary & {
+    accounts: Array<{ sourceId: string; backupId: string }>
+    conversationIds: string[]
+  }>
   accounts: Account[]
   conversations: Conversation[]
 }

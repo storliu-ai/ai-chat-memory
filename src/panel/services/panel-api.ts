@@ -7,7 +7,6 @@ import type {
   ConversationQuery,
   ConversationStats,
   ConversationExportEnvironment,
-  ExportData,
   ImportResult,
   LibraryView,
   FileSavePolicy,
@@ -20,6 +19,8 @@ import type {
   DisplayColorAssignments,
 } from '../../shared/display-colors'
 import { sendRuntimeRequest } from '../../shared/runtime-client'
+import { BACKUP_TRANSFER, type BackupDownload } from '../../shared/backup-transfer'
+import type { RuntimeResponse } from '../../shared/runtime-messages'
 import { createAccountId } from '../../utils/hash'
 import { RUNTIME_MESSAGE_TYPE } from '../../shared/runtime-messages'
 import { EXTENSION_BUILD_ID } from '../../shared/build-id'
@@ -309,12 +310,45 @@ export function renameAccount(accountId: string, label: string): Promise<Account
   })
 }
 
-export function exportData(): Promise<ExportData> {
-  return sendRuntimeRequest({ type: RUNTIME_MESSAGE_TYPE.EXPORT_DATA })
+async function transferBackup(file?: File): Promise<BackupDownload | ImportResult> {
+  const channel = new MessageChannel()
+  let startupTimer: ReturnType<typeof setTimeout> | undefined
+  try {
+    const registration = await Promise.race([
+      navigator.serviceWorker.ready,
+      new Promise<never>((_, reject) => {
+        startupTimer = setTimeout(() => reject(new Error('扩展后台尚未就绪，请重新打开管理器后重试')), 15_000)
+      }),
+    ])
+    clearTimeout(startupTimer)
+    const worker = registration.active
+    if (!worker) throw new Error('扩展后台已关闭，请重试')
+    return await new Promise<BackupDownload | ImportResult>((resolve, reject) => {
+      channel.port1.onmessage = (event: MessageEvent<RuntimeResponse<BackupDownload | ImportResult>>) => {
+        if (event.data.ok) resolve(event.data.data)
+        else reject(new Error(event.data.error.message))
+      }
+      channel.port1.onmessageerror = () => reject(new Error('备份文件传输失败，请重试'))
+      channel.port1.addEventListener('close', () => reject(new Error('备份传输中断，请重试')))
+      worker.postMessage({ type: BACKUP_TRANSFER, file }, [channel.port2])
+    })
+  } finally {
+    clearTimeout(startupTimer)
+    channel.port1.close()
+    channel.port2.close()
+  }
 }
 
-export function importData(data: string): Promise<ImportResult> {
-  return sendRuntimeRequest({ type: RUNTIME_MESSAGE_TYPE.IMPORT_DATA, data })
+export async function exportData(): Promise<BackupDownload> {
+  const result = await transferBackup()
+  if (!('blob' in result) || !(result.blob instanceof Blob)) throw new Error('后台未返回备份文件')
+  return result
+}
+
+export async function importData(file: File): Promise<ImportResult> {
+  const result = await transferBackup(file)
+  if (!('inserted' in result)) throw new Error('后台未返回导入结果')
+  return result
 }
 
 export async function openConversationUrl(url: string): Promise<void> {
@@ -342,8 +376,7 @@ export async function openManager(conversationId?: string): Promise<void> {
   await chrome.tabs.create({ url: url.href })
 }
 
-export function downloadExport(data: ExportData): void {
-  const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' })
+export function downloadExport(blob: Blob): void {
   const url = URL.createObjectURL(blob)
   const anchor = document.createElement('a')
   const date = new Date().toISOString().slice(0, 10)

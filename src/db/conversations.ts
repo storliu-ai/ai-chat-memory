@@ -7,7 +7,7 @@ import {
   transactionToPromise,
 } from './database'
 
-function normalizeConversation(conversation: Conversation): Conversation {
+export function normalizeConversation(conversation: Conversation): Conversation {
   return {
     ...conversation,
     pinned: Boolean(conversation.pinned),

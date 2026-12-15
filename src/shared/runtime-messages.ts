@@ -8,8 +8,6 @@ import type {
   ConversationQuery,
   ConversationSavePayload,
   ConversationStats,
-  ExportData,
-  ImportResult,
   LibraryView,
   ConversationExportEnvironment,
   EnvironmentSummary,
@@ -51,8 +49,6 @@ export const RUNTIME_MESSAGE_TYPE = {
   GET_ACCOUNTS: 'GET_ACCOUNTS',
   SYNC_DETECTED_ACCOUNT_LABEL: 'SYNC_DETECTED_ACCOUNT_LABEL',
   UPDATE_ACCOUNT_LABEL: 'UPDATE_ACCOUNT_LABEL',
-  EXPORT_DATA: 'EXPORT_DATA',
-  IMPORT_DATA: 'IMPORT_DATA',
   GET_LIBRARY_VIEW: 'GET_LIBRARY_VIEW',
   GET_SHARED_DIRECTORY_STATUS: 'GET_SHARED_DIRECTORY_STATUS',
   GET_SHARED_CONVERSATION: 'GET_SHARED_CONVERSATION',
@@ -210,13 +206,6 @@ export type RuntimeRequest =
       label: string
     }
   | {
-      type: typeof RUNTIME_MESSAGE_TYPE.EXPORT_DATA
-    }
-  | {
-      type: typeof RUNTIME_MESSAGE_TYPE.IMPORT_DATA
-      data: unknown
-    }
-  | {
       type: typeof RUNTIME_MESSAGE_TYPE.GET_LIBRARY_VIEW
       query?: ConversationQuery
     }
@@ -279,8 +268,6 @@ export interface RuntimeResponseDataMap {
   GET_ACCOUNTS: Account[]
   SYNC_DETECTED_ACCOUNT_LABEL: Account | null
   UPDATE_ACCOUNT_LABEL: Account
-  EXPORT_DATA: ExportData
-  IMPORT_DATA: ImportResult
   GET_LIBRARY_VIEW: LibraryView
   GET_SHARED_DIRECTORY_STATUS: SharedDirectoryStatus
   GET_SHARED_CONVERSATION: Conversation | null

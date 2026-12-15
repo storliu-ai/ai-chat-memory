@@ -184,7 +184,7 @@ const listener = { addListener() {} }
 const chrome = { runtime: { getURL: path => `chrome-extension://fixture/${path}`, sendMessage: async () => { notifications++ }, onInstalled: listener, onStartup: listener, onMessage: listener }, action: { onClicked: listener }, tabs: { onRemoved: listener, onUpdated: listener } }
 const workerCode = ts.transpileModule(workerSource, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2023 } }).outputText.replace(/\ninitializeExtension\(\);/, '\n')
 const worker = {}
-runInNewContext(workerCode + '\nexports.dispatch = dispatchRuntimeRequest;', { exports: worker, chrome, require: name => workerDependencies[name] })
+runInNewContext(workerCode + '\nexports.dispatch = dispatchRuntimeRequest;', { exports: worker, chrome, self: { addEventListener() {} }, require: name => workerDependencies[name] })
 const request = { type: 'SUPPLEMENT_LOCAL_ATTACHMENT', id: saved.id, attachmentId: saved.attachments[0].id, file: copy }
 for (const url of ['https://chatgpt.com/c/native-fixture', 'chrome-extension://fixture/panel.html', 'https://example.test/manager.html']) assert.equal((await worker.dispatch(request, { url })).ok, false)
 assert.equal(serviceCalls, 0)
@@ -193,6 +193,6 @@ assert.equal((await worker.dispatch(request, { url: `${chrome.runtime.getURL('ma
 assert.equal(serviceCalls, 1)
 assert.equal(notifications, 1)
 assert.equal(mirrors, 1)
-assert.match(workerSource, /runtimeDataQueue\.then\(\(\) => handleRuntimeMessage/)
+assert.match(workerSource, /enqueueDataOperation\(\(\) => handleRuntimeMessage/)
 assert.doesNotMatch(source('src/services/local-attachment-service.ts') + source('src/panel/local-attachment-file.ts'), /\bfetch\s*\(/)
 console.log('local attachment verification passed: explicit chooser, exact file mapping, byte limits, permissions, Manager-only requests and binary preservation')

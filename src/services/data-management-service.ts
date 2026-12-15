@@ -1,5 +1,5 @@
-import { getAllAccounts } from '../db/accounts'
-import { getAllConversations } from '../db/conversations'
+import { getAllAccounts, normalizeAccount } from '../db/accounts'
+import { getAllConversations, normalizeConversation } from '../db/conversations'
 import { isLegacyChatGPTProfileLabel } from '../shared/account-labels'
 import { CHATGPT_UNKNOWN_ACCOUNT_ID, CHATGPT_UNKNOWN_ACCOUNT_LABEL } from '../shared/chatgpt-account'
 import {
@@ -271,9 +271,6 @@ async function validateImport(value: unknown): Promise<ValidatedImport> {
   }
 
   const validatedAccounts = data.accounts.map(validateAccount)
-  const validatedConversations = await Promise.all(
-    data.conversations.map(validateConversation),
-  )
 
   const accountMap = new Map<string, Account>()
   for (const account of validatedAccounts) {
@@ -285,7 +282,8 @@ async function validateImport(value: unknown): Promise<ValidatedImport> {
   }
 
   const conversationMap = new Map<string, Conversation>()
-  for (const conversation of validatedConversations) {
+  for (const [index, record] of data.conversations.entries()) {
+    const conversation = await validateConversation(record, index)
     const identityKey = getConversationIdentityKey(conversation)
     const existing = conversationMap.get(identityKey)
     conversationMap.set(
@@ -300,15 +298,43 @@ async function validateImport(value: unknown): Promise<ValidatedImport> {
 }
 
 export async function exportAllData(): Promise<ExportData> {
-  const [accounts, conversations] = await Promise.all([
-    getAllAccounts(),
-    getAllConversations(),
-  ])
-  return {
-    version: 1,
-    exportedAt: Date.now(),
-    accounts,
-    conversations,
+  const database = await openDatabase()
+  try {
+    const transaction = database.transaction([STORE_NAME.ACCOUNTS, STORE_NAME.CONVERSATIONS], 'readonly')
+    const [accounts, conversations] = await Promise.all([
+      requestToPromise<Account[]>(transaction.objectStore(STORE_NAME.ACCOUNTS).getAll()),
+      requestToPromise<Conversation[]>(transaction.objectStore(STORE_NAME.CONVERSATIONS).getAll()),
+      transactionToPromise(transaction),
+    ])
+    return {
+      version: 1,
+      exportedAt: Date.now(),
+      accounts: accounts.map(normalizeAccount),
+      conversations: conversations.map(normalizeConversation),
+    }
+  } finally {
+    database.close()
+  }
+}
+
+export function completeBackupAccounts(accounts: Account[], conversations: Conversation[], existing: Account[] = []): void {
+  const knownAccounts = new Map([...existing, ...accounts].map(account => [account.id, account]))
+  for (const conversation of conversations) {
+    const known = knownAccounts.get(conversation.accountId)
+    if (known) {
+      if (known.platform !== conversation.platform) throw new ImportValidationError('Conversation account platform mismatch')
+      continue
+    }
+    if (conversation.accountId !== 'unknown' && !conversation.accountId.endsWith(':unknown')) {
+      throw new ImportValidationError('Conversation references a missing account')
+    }
+    const account: Account = {
+      id: conversation.accountId, platform: conversation.platform,
+      label: conversation.platform === 'chatgpt' ? CHATGPT_UNKNOWN_ACCOUNT_LABEL : 'Unknown',
+      source: 'unknown', createdAt: conversation.createdAt, updatedAt: conversation.updatedAt,
+    }
+    accounts.push(account)
+    knownAccounts.set(account.id, account)
   }
 }
 
@@ -330,33 +356,7 @@ export async function importAllData(value: unknown): Promise<ImportResult> {
     }
   }
 
-  const knownAccounts = new Map(existingAccounts.map((account) => [account.id, account]))
-  incoming.accounts.forEach((account) => knownAccounts.set(account.id, account))
-  for (const conversation of incoming.conversations) {
-    const known = knownAccounts.get(conversation.accountId)
-    if (known && known.platform !== conversation.platform) throw new ImportValidationError('Conversation account platform mismatch')
-    if (known !== undefined) {
-      continue
-    }
-    if (
-      conversation.accountId !== 'unknown' &&
-      !conversation.accountId.endsWith(':unknown')
-    ) {
-      throw new ImportValidationError(
-        `Conversation ${conversation.conversationId} references a missing account`,
-      )
-    }
-    const unknownAccount: Account = {
-      id: conversation.accountId,
-      platform: conversation.platform,
-      label: conversation.platform === 'chatgpt' ? CHATGPT_UNKNOWN_ACCOUNT_LABEL : 'Unknown',
-      source: 'unknown',
-      createdAt: conversation.createdAt,
-      updatedAt: conversation.updatedAt,
-    }
-    incoming.accounts.push(unknownAccount)
-    knownAccounts.set(unknownAccount.id, unknownAccount)
-  }
+  completeBackupAccounts(incoming.accounts, incoming.conversations, existingAccounts)
 
   const accountWrites = incoming.accounts.filter((account) => {
     const existing = accountMap.get(account.id)

@@ -64,6 +64,7 @@ interface SharedDeletionRequest {
 async function readDeletionRequests(
   directory: FileSystemDirectoryHandle,
   environmentId: string,
+  strict = false,
 ): Promise<SharedDeletionRequest[]> {
   const deletions = await getDirectory(directory, DELETIONS_DIRECTORY, false)
   if (deletions === null) return []
@@ -72,7 +73,10 @@ async function readDeletionRequests(
     if (entry.kind !== 'file' || !name.endsWith('.json') ||
       !isEnvironmentId(name.slice(0, -5))) continue
     const value = await readJson(deletions, name, MAX_METADATA_BYTES)
-    if (typeof value !== 'object' || value === null) continue
+    if (typeof value !== 'object' || value === null) {
+      if (strict) throw new Error('共享删除请求无法读取')
+      continue
+    }
     const request = value as Partial<SharedDeletionRequest>
     if (request.schemaVersion === FILE_SCHEMA_VERSION &&
       request.environmentId === environmentId &&
@@ -80,7 +84,7 @@ async function readDeletionRequests(
       typeof request.conversationId === 'string' &&
       /^[a-f0-9]{64}$/.test(request.conversationId)) {
       requests.push(request as SharedDeletionRequest)
-    }
+    } else if (strict) throw new Error('共享删除请求无效')
   }
   return requests
 }
@@ -277,18 +281,21 @@ async function readEnvironmentMetadata(
 
 async function scanEnvironmentMetadata(
   root: FileSystemDirectoryHandle,
+  strict = false,
 ): Promise<EnvironmentSummary[]> {
   const environments = await getDirectory(root, ENVIRONMENTS_DIRECTORY, false)
   if (environments === null) {
+    if (strict) throw new Error('共享根目录缺少 environments，请检查连接')
     return []
   }
   const results: EnvironmentSummary[] = []
   for await (const [directoryName, entry] of environments.entries()) {
-    if (results.length >= MAX_ENVIRONMENTS) {
-      break
-    }
     if (entry.kind !== 'directory' || !directoryName.startsWith('env-')) {
       continue
+    }
+    if (results.length >= MAX_ENVIRONMENTS) {
+      if (strict) throw new Error('共享环境数量超过读取上限，未生成备份')
+      break
     }
     const metadata = await readEnvironmentMetadata(entry)
     if (
@@ -296,6 +303,8 @@ async function scanEnvironmentMetadata(
       getEnvironmentDirectoryName(metadata.id) === directoryName
     ) {
       results.push(metadata)
+    } else if (strict && isEnvironmentId(directoryName.slice(4))) {
+      throw new Error('共享环境信息缺失或损坏，未生成备份')
     }
   }
   return results.sort((left, right) => left.label.localeCompare(right.label))
@@ -558,21 +567,25 @@ export async function getSharedDirectoryStatus(): Promise<SharedDirectoryStatus>
 
 async function readAccounts(
   directory: FileSystemDirectoryHandle,
+  strict = false,
 ): Promise<Account[]> {
   const value = await readJson(directory, ACCOUNTS_FILE, MAX_ACCOUNTS_BYTES)
   if (!Array.isArray(value)) {
+    if (strict) throw new Error('共享环境的 accounts.json 缺失或无法读取')
     return []
   }
   const accounts = value.flatMap((account, index) => {
     try {
       return [validateAccount(account, index)]
-    } catch {
+    } catch (error) {
+      if (strict) throw error
       return []
     }
   })
   const accountMap = new Map<string, Account>()
   for (const account of accounts) {
     const existing = accountMap.get(account.id)
+    if (existing && strict) throw new Error('共享环境中存在重复账户记录')
     accountMap.set(
       account.id,
       existing === undefined ? account : selectPreferredAccount(existing, account),
@@ -584,6 +597,7 @@ async function readAccounts(
 async function readConversations(
   directory: FileSystemDirectoryHandle,
   matchingFiles?: Map<string, string[]>,
+  strict = false,
 ): Promise<Conversation[]> {
   const conversationsDirectory = await getDirectory(
     directory,
@@ -595,9 +609,6 @@ async function readConversations(
   }
   const conversations = new Map<string, Conversation>()
   for await (const [name, entry] of conversationsDirectory.entries()) {
-    if (conversations.size >= MAX_CONVERSATIONS_PER_ENVIRONMENT) {
-      break
-    }
     if (entry.kind !== 'file') {
       continue
     }
@@ -605,12 +616,17 @@ async function readConversations(
     if (filenameMatch === null) {
       continue
     }
+    if (conversations.size >= MAX_CONVERSATIONS_PER_ENVIRONMENT) {
+      if (strict) throw new Error('环境对话数超过读取上限，未生成备份')
+      break
+    }
     const value = await readJson(
       conversationsDirectory,
       name,
       MAX_CONVERSATION_BYTES,
     )
     if (value === null) {
+      if (strict) throw new Error('对话文件缺失、过大或无法解析')
       continue
     }
     try {
@@ -628,22 +644,56 @@ async function readConversations(
         files.push(name)
         matchingFiles?.set(conversation.id, files)
         const existing = conversations.get(conversation.id)
+        if (existing && strict) throw new Error('共享对话文件身份重复')
         conversations.set(
           conversation.id,
           existing === undefined
             ? conversation
             : selectPreferredConversation(existing, conversation),
         )
-      }
-    } catch {
+      } else if (strict) throw new Error('对话文件名与记录身份不一致')
+    } catch (error) {
+      if (strict) throw error
       // Ignore an invalid file without hiding the rest of the environment.
     }
   }
   if (matchingFiles !== undefined) return [...conversations.values()]
   const environment = await readEnvironmentMetadata(directory)
-  const pending = environment === null ? [] : await readDeletionRequests(directory, environment.id)
+  if (!environment && strict) throw new Error('无法核对环境身份')
+  const pending = environment === null ? [] : await readDeletionRequests(directory, environment.id, strict)
   const deletedIds = new Set(pending.map((request) => request.conversationId))
   return [...conversations.values()].filter(({ id }) => !deletedIds.has(id))
+}
+
+/** Read full copies, including attachments, independently of Manager filters. */
+export async function readBackupMirrors(root: FileSystemDirectoryHandle, skipId?: string): Promise<SharedEnvironmentData[]> {
+  const result: SharedEnvironmentData[] = []
+  for (const environment of await scanEnvironmentMetadata(root, true)) {
+    if (environment.id === skipId) continue
+    const directory = await getEnvironmentDirectory(root, environment.id, false)
+    if (!directory) throw new Error('共享环境目录在备份期间发生变化，请重试')
+    try {
+      const accounts = await readAccounts(directory, true)
+      const conversations = await readConversations(directory, undefined, true)
+      const latest = await readEnvironmentMetadata(directory)
+      if (!latest || environment.id !== latest.id || environment.updatedAt !== latest.updatedAt ||
+          environment.conversationCount !== latest.conversationCount) throw new Error('环境在备份期间发生了变化，请重试')
+      if (environment.conversationCount !== conversations.length) throw new Error('对话数与环境清单不一致，请完成同步后重试')
+      result.push({ environment, accounts, conversations })
+    } catch (error) {
+      throw new Error(`环境“${environment.label}”备份失败：${error instanceof Error ? error.message : '无法完整读取'}`, { cause: error })
+    }
+  }
+  return result
+}
+
+export async function getOtherBackupEnvironments(localId: string): Promise<SharedEnvironmentData[]> {
+  const handle = await getSharedDirectoryHandle()
+  if (!handle) return []
+  if (await queryDirectoryPermission(handle, 'read') !== 'granted') {
+    throw new Error('共享目录不可读取，请在设置中重新授权后再导出全部环境')
+  }
+  return readBackupMirrors(handle, localId)
 }
 
 async function removeSharedFiles(

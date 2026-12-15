@@ -150,9 +150,21 @@ assert.equal((await migration.normalizeChatGPTUnknownAccount()).changed, false)
 assert.equal(stores.get('accounts').get('unknown').label, 'Manual Historical Label')
 
 const exported = structuredClone(await data.exportAllData())
+const { createBackupBlob } = verificationModule('src/shared/backup-transfer.ts', { Blob })
+const backup = await createBackupBlob(exported).text()
+const expectedBackup = JSON.parse(JSON.stringify(exported))
+same(JSON.parse(backup), expectedBackup, 'The downloaded version-1 file retains every JSON field')
 for (const store of stores.values()) store.clear()
-const imported = await data.importAllData(exported)
+const damaged = JSON.parse(backup)
+damaged.conversations.at(-1).messages[0].content += 'changed'
+await assert.rejects(data.importAllData(JSON.stringify(damaged)), /invalid content hash/)
+assert.ok([...stores.values()].every((store) => store.size === 0), 'A damaged file cannot partially populate the destination')
+const imported = await data.importAllData(backup)
 assert.equal(imported.inserted, exported.conversations.length)
+const restoredBackup = await data.exportAllData()
+same(restoredBackup.accounts, exported.accounts)
+same(restoredBackup.conversations, expectedBackup.conversations)
+same(await data.importAllData(backup), { inserted: 0, updated: 0, unchanged: exported.conversations.length })
 assert.equal(stores.get('accounts').size, exported.accounts.length)
 same([...stores.get('conversations').keys()].sort(), exported.conversations.map((row) => row.id).sort())
 const historical = stores.get('conversations').get(legacy.id)
@@ -213,5 +225,40 @@ same(sharedEnvironment.conversations.map((row) => row.id).sort(), exported.conve
 assert.equal(sharedEnvironment.conversations.find((row) => row.id === a.id).accountId, accountA)
 assert.equal(sharedEnvironment.conversations.find((row) => row.id === b.id).accountId, accountB)
 assert.equal(sharedEnvironment.conversations.find((row) => row.id === legacy.id).attachments[0].dataUrl, originalLegacy.attachments[0].dataUrl)
+
+// Full JSON reads every connected mirror regardless of display selection.
+const hidden = verificationModule('src/services/shared-directory-service.ts', { DOMException }, {
+  ...overrides,
+  '../db/environment': { getSharedDirectoryHandle: async () => root },
+  '../db/settings': { getSettings: async () => ({ visibleEnvironmentIds: [] }) },
+})
+remote.put('accounts.json', exported.accounts.map(account => ({ ...account, source: 'manual', label: 'Second environment' })))
+const mirrors = await hidden.getOtherBackupEnvironments(localEnvironment)
+assert.equal(mirrors.length, 1)
+const { combineBackupEnvironments } = verificationModule('src/services/environment-backup.ts')
+const grouped = await combineBackupEnvironments([
+  { ...exported, environment: { id: localEnvironment, label: 'First', createdAt: 1, updatedAt: 2 } },
+  ...mirrors,
+])
+const allJson = await createBackupBlob(grouped).text()
+const portable = JSON.parse(allJson)
+assert.equal(portable.environments.length, 2)
+assert.equal(portable.conversations.length, exported.conversations.length * 2)
+for (const store of stores.values()) store.clear()
+assert.equal((await data.importAllData(allJson)).inserted, portable.conversations.length)
+assert.equal((await data.importAllData(allJson)).unchanged, portable.conversations.length)
+for (const [i, env] of portable.environments.entries()) {
+  const mapped = env.accounts.find(account => account.sourceId === legacy.accountId)
+  assert.equal(stores.get('accounts').get(mapped.backupId).label, i === 0 ? 'Manual Historical Label' : 'Second environment')
+  const restoredCopy = env.conversationIds.map(id => stores.get('conversations').get(id)).find(row => row.conversationId === legacy.conversationId && row.accountId === mapped.backupId)
+  same(restoredCopy.attachments, originalLegacy.attachments)
+}
+root.queryPermission = async () => 'denied'
+await assert.rejects(hidden.getOtherBackupEnvironments(localEnvironment), /授权/)
+root.queryPermission = async () => 'granted'
+files.put(`${legacy.id}.json`, { ...originalLegacy, contentHash: '0'.repeat(64) })
+await assert.rejects(hidden.getOtherBackupEnvironments(localEnvironment), error => /hash/.test(error.cause?.message))
+files.files.delete(`${legacy.id}.json`)
+await assert.rejects(hidden.getOtherBackupEnvironments(localEnvironment), /对话数/)
 
 console.log('ChatGPT account verification passed: scoped email evidence, same names/renames/loss, isolated saves/queries/pins/exclusions, document authorization, nondestructive startup, manual labels, lossless import and shared-directory read')

@@ -274,11 +274,13 @@ export function SettingsPage({ onDataChanged }: { onDataChanged: () => void }) {
   const handleExport = async (): Promise<void> => {
     setBusy(true)
     setError(null)
+    setNotice(null)
     try {
-      downloadExport(await exportData())
-      setNotice('JSON 已导出到本机')
-    } catch {
-      setError('导出本地数据失败')
+      const backup = await exportData()
+      downloadExport(backup.blob)
+      setNotice(`已开始下载 ${backup.environmentCount} 个环境、${backup.conversationCount} 条对话，请在下载记录中确认完成`)
+    } catch (exportError: unknown) {
+      setError(exportError instanceof Error ? exportError.message : '导出本地数据失败')
     } finally {
       setBusy(false)
     }
@@ -289,7 +291,7 @@ export function SettingsPage({ onDataChanged }: { onDataChanged: () => void }) {
     setError(null)
     setNotice(null)
     try {
-      const result = await importData(await file.text())
+      const result = await importData(file)
       setNotice(`导入完成：新增 ${result.inserted}，更新 ${result.updated}，未变化 ${result.unchanged}`)
       const [usage, nextExclusions] = await Promise.all([
         getStorageUsage(),
@@ -567,7 +569,7 @@ export function SettingsPage({ onDataChanged }: { onDataChanged: () => void }) {
         <div className="setting-row">
           <span>
             <strong>对话 JSON</strong>
-            <small>包含账户、对话正文和已保存附件，不包含显示设置和自动保存排除记录</small>
+            <small>备份当前环境和已连接共享目录中所有环境的账户、对话及已保存附件。右侧为当前环境的数据量。</small>
           </span>
           <b>{formatBytes(storageBytes)}</b>
         </div>
@@ -577,7 +579,7 @@ export function SettingsPage({ onDataChanged }: { onDataChanged: () => void }) {
         <h3>本地数据</h3>
         <button type="button" disabled={busy} onClick={() => void handleExport()}>
           <span>导出完整对话备份</span>
-          <small>单个 JSON</small>
+          <small>全部环境 · 单个 JSON</small>
         </button>
         <button type="button" disabled={busy} onClick={() => inputRef.current?.click()}>
           <span>导入数据</span>

@@ -15,6 +15,8 @@ import {
   type AppSettingsPatch,
 } from '../shared/models'
 import { isEnvironmentId } from '../shared/environments'
+import { BACKUP_TRANSFER, createBackupBlob } from '../shared/backup-transfer'
+import { combineBackupEnvironments } from '../services/environment-backup'
 import {
   hasCanonicalDisplayColorAssignments,
   normalizeDisplayColorAssignments,
@@ -71,6 +73,7 @@ import {
   deleteSharedConversation,
   getSharedDirectoryStatus,
   readExportEnvironments,
+  getOtherBackupEnvironments,
   getVisibleSharedConversation,
   mirrorLocalAccounts,
   mirrorLocalConversation,
@@ -569,16 +572,6 @@ async function dispatchRuntimeRequest(
         return runtimeSuccess(account)
       }
 
-    case RUNTIME_MESSAGE_TYPE.EXPORT_DATA:
-      return runtimeSuccess(await exportAllData())
-
-    case RUNTIME_MESSAGE_TYPE.IMPORT_DATA:
-      {
-        const result = await importAllData(request.data)
-        await mirrorSafely('import data', synchronizeLocalEnvironment)
-        return runtimeSuccess(result)
-      }
-
     case RUNTIME_MESSAGE_TYPE.GET_LIBRARY_VIEW:
       if (!isConversationQuery(request.query)) {
         return runtimeFailure('INVALID_REQUEST', 'Invalid library query')
@@ -684,6 +677,12 @@ async function receiveSharedDeletions(): Promise<void> {
 // stale record. Bounded attachment reads and readiness checks do not hold this
 // data-operation queue while waiting on the network.
 let runtimeDataQueue: Promise<unknown> = Promise.resolve()
+function enqueueDataOperation<T>(operation: () => Promise<T>): Promise<T> {
+  const result = runtimeDataQueue.then(operation)
+  runtimeDataQueue = result.catch(() => undefined)
+  return result
+}
+
 function enqueueRuntimeMessage(message: unknown, sender: chrome.runtime.MessageSender): Promise<RuntimeResponse<unknown>> {
   if (!isRuntimeRequest(message) ||
     message.type === RUNTIME_MESSAGE_TYPE.READ_REMOTE_IMAGE ||
@@ -691,10 +690,45 @@ function enqueueRuntimeMessage(message: unknown, sender: chrome.runtime.MessageS
     message.type === RUNTIME_MESSAGE_TYPE.NETWORK_CAPTURE && !['start', 'commit', 'attachments', 'confirm'].includes(message.action)) {
     return handleRuntimeMessage(message, sender)
   }
-  const result = runtimeDataQueue.then(() => handleRuntimeMessage(message, sender))
-  runtimeDataQueue = result.catch(() => undefined)
-  return result
+  return enqueueDataOperation(() => handleRuntimeMessage(message, sender))
 }
+
+interface BackupMessageEvent extends MessageEvent {
+  waitUntil(promise: Promise<unknown>): void
+}
+
+self.addEventListener('message', (message: MessageEvent) => {
+  if (message.data?.type !== BACKUP_TRANSFER || !message.ports[0]) return
+  const port = message.ports[0]
+  const client = message.source
+  if (!client || !('url' in client) || typeof client.url !== 'string' ||
+      client.url.split(/[?#]/)[0] !== chrome.runtime.getURL('manager.html')) {
+    port.postMessage(runtimeFailure('INVALID_REQUEST', '请从扩展管理器打开备份'))
+    port.close()
+    return
+  }
+  const file: unknown = message.data.file
+  const task = enqueueDataOperation(async () => {
+    await ensureExtensionInitialized()
+    await receiveSharedDeletions()
+    if (file === undefined) {
+      const environment = await getLocalEnvironment()
+      const local = await exportAllData()
+      const others = await getOtherBackupEnvironments(environment.id)
+      const data = await combineBackupEnvironments([{ environment, ...local }, ...others])
+      return { blob: createBackupBlob(data), environmentCount: 1 + others.length, conversationCount: data.conversations.length }
+    }
+    if (!(file instanceof Blob)) throw new ImportValidationError('请选择 JSON 备份文件')
+    const result = await importAllData(await file.text())
+    await mirrorSafely('import data', synchronizeLocalEnvironment)
+    return result
+  })
+  const event = message as BackupMessageEvent
+  event.waitUntil(task.then(
+    (result) => port.postMessage(runtimeSuccess(result)),
+    (error: unknown) => port.postMessage(runtimeFailure('DATABASE_ERROR', error instanceof Error ? error.message : '本地备份操作失败')),
+  ).finally(() => port.close()))
+})
 
 let initializationPromise: Promise<void> | null = null
 
